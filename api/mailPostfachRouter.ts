@@ -363,6 +363,48 @@ export const mailPostfachRouter = createRouter({
       return { uebersetzung: r.text, gecached: false, quellSprache: sprache };
     }),
 
+  /**
+   * Chunk-Übersetzung (#241): einzelner Absatz-Block (≤1200 Zeichen) übersetzen.
+   * Die UI ruft die Chunks sequentiell ab und zeigt Fortschritt (Teil x/y) —
+   * auch sehr lange Mails kommen auf langsamer Hardware ans Ziel.
+   */
+  uebersetzenChunk: authedQuery
+    .input(z.object({ mailId: z.number(), index: z.number().int().min(0) }))
+    .query(async ({ input, ctx }) => {
+      const db = getDb();
+      const m = await db.query.mailMails.findFirst({ where: eq(mailMails.id, input.mailId) });
+      if (!m) throw new Error("Mail nicht gefunden.");
+      await pruefeSichtbarkeit(ctx.user, m.kontoId);
+      const { htmlZuLesetext, chunkAbsaetze, uebersetzeText } = await import("./lib/uebersetzen");
+      const quelltext = (m.textPlain?.trim() ? m.textPlain : m.textHtml ? htmlZuLesetext(m.textHtml) : "").slice(0, 15000);
+      if (!quelltext.trim()) throw new Error("Kein Text zum Übersetzen vorhanden.");
+      const chunks = chunkAbsaetze(quelltext);
+      if (input.index >= chunks.length) throw new Error(`index ${input.index} >= ${chunks.length} Chunks.`);
+      const r = await uebersetzeText(chunks[input.index], "de", "auto");
+      if (!r.ok || !r.text) throw new Error(r.fehler ?? "Chunk-Übersetzung fehlgeschlagen.");
+      return {
+        index: input.index,
+        anzahl: chunks.length,
+        text: r.text,
+        gekuerzt: quelltext.length >= 15000,
+      };
+    }),
+
+  /** Finale Übersetzung nach Chunk-Loop speichern (#241). */
+  uebersetzenFinal: authedQuery
+    .input(z.object({ mailId: z.number(), volltext: z.string().min(1) }))
+    .mutation(async ({ input, ctx }) => {
+      const db = getDb();
+      const m = await db.query.mailMails.findFirst({ where: eq(mailMails.id, input.mailId) });
+      if (!m) throw new Error("Mail nicht gefunden.");
+      await pruefeSichtbarkeit(ctx.user, m.kontoId);
+      await db
+        .update(mailMails)
+        .set({ uebersetzungDeutsch: input.volltext.slice(0, 2_000_000), uebersetzungAm: new Date() })
+        .where(eq(mailMails.id, input.mailId));
+      return { ok: true };
+    }),
+
   /** Manueller Sync eines Kontos. */
   syncJetzt: authedQuery
     .input(z.object({ kontoId: z.number() }))

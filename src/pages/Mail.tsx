@@ -1321,14 +1321,36 @@ export function MailDetail({ id, kompakt, onAntworten, onTabOeffnen, onAusklappe
   const [uebersetzung, setUebersetzung] = useState<{ text: string; gecached: boolean } | null>(null);
   const [zeigeUebersetzung, setZeigeUebersetzung] = useState(false);
   const [uebersetzungFehler, setUebersetzungFehler] = useState("");
-  const uebersetzenMu = trpc.postfach.uebersetzen.useMutation({
-    onSuccess: (r) => { setUebersetzung({ text: r.uebersetzung, gecached: r.gecached }); setZeigeUebersetzung(true); },
-    onError: (e) => setUebersetzungFehler(e.message),
-  });
+  // v1.22.5 (#241): Chunk-Loop mit Fortschrittsanzeige (Teil x/y) — langsame Instanzen
+  const [fortschritt, setFortschritt] = useState<{ index: number; anzahl: number } | null>(null);
+  const [gekuerzt, setGekuerzt] = useState(false);
+  const starteUebersetzung = async () => {
+    setUebersetzungFehler("");
+    const teile: string[] = [];
+    try {
+      let anzahl = 1;
+      for (let i = 0; i < anzahl; i++) {
+        setFortschritt({ index: i + 1, anzahl });
+        const r = await utils.postfach.uebersetzenChunk.fetch({ mailId: id, index: i });
+        anzahl = r.anzahl;
+        if (r.gekuerzt) setGekuerzt(true);
+        teile.push(r.text);
+      }
+      const volltext = teile.join("\n\n");
+      await utils.client.postfach.uebersetzenFinal.mutate({ mailId: id, volltext });
+      setUebersetzung({ text: volltext, gecached: false });
+      setZeigeUebersetzung(true);
+      setFortschritt(null);
+    } catch (e) {
+      setUebersetzungFehler(e instanceof Error ? e.message : String(e));
+      setFortschritt(null);
+    }
+  };
   useEffect(() => {
     setUebersetzung(null);
     setZeigeUebersetzung(false);
     setUebersetzungFehler("");
+    setGekuerzt(false);
     if (mail.data?.uebersetzungDeutsch) {
       setUebersetzung({ text: mail.data.uebersetzungDeutsch, gecached: true });
     }
@@ -1494,8 +1516,8 @@ ${inhalt}
             ]}
           />
           {istNichtDeutsch(m.textPlain ?? m.textHtml ?? "") && !uebersetzung && (
-            <Button variant="outline" size="sm" disabled={uebersetzenMu.isPending} onClick={() => uebersetzenMu.mutate({ mailId: id })}>
-              <Languages className="mr-1.5 h-4 w-4" /> {uebersetzenMu.isPending ? "Übersetze …" : "Übersetzen"}
+            <Button variant="outline" size="sm" disabled={fortschritt !== null} onClick={starteUebersetzung}>
+              <Languages className="mr-1.5 h-4 w-4" /> {fortschritt ? `Teil ${fortschritt.index}/${fortschritt.anzahl} …` : "Übersetzen"}
             </Button>
           )}
           {uebersetzung && (
@@ -1594,8 +1616,10 @@ ${inhalt}
         {zeigeUebersetzung && uebersetzung ? (
           <div>
             <div className="mb-3 inline-flex items-center gap-2 rounded-full bg-teal-50 px-3 py-1 text-xs text-teal-800">
-              <Languages className="h-3.5 w-3.5" /> automatisch übersetzt (lokale Instanz)
-              <button className="ml-2 text-teal-600 hover:underline" onClick={() => uebersetzenMu.mutate({ mailId: id, neu: true })}>neu übersetzen</button>
+              <Languages className="h-3.5 w-3.5" /> automatisch übersetzt (lokale Instanz){gekuerzt ? " · Text gekürzt (sehr lange Mail)" : ""}
+              <button className="ml-2 text-teal-600 hover:underline" onClick={starteUebersetzung} disabled={fortschritt !== null}>
+                {fortschritt ? `Teil ${fortschritt.index}/${fortschritt.anzahl} …` : "neu übersetzen"}
+              </button>
             </div>
             <pre className="whitespace-pre-wrap font-sans text-sm text-neutral-800">{uebersetzung.text}</pre>
           </div>

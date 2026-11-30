@@ -35,6 +35,29 @@ export interface UebersetzungsErgebnis {
   fehler?: string;
 }
 
+/** Absatz-Chunking (#241): Text in Blöcke ≤ maxZeichen zerlegen — langsame
+ *  Instanzen (4-Core) schaffen so auch lange Mails in Minuten statt Timeout.
+ *  Absätze bleiben intakt; übergroße Absätze werden hart geteilt. */
+export function chunkAbsaetze(text: string, maxZeichen = 1200): string[] {
+  const absaetze = text.split(/\n{2,}/).filter((a) => a.trim().length > 0);
+  const chunks: string[] = [];
+  let aktuell = "";
+  const push = () => { if (aktuell.trim()) chunks.push(aktuell.trim()); aktuell = ""; };
+  for (const absatz of absaetze) {
+    if (absatz.length > maxZeichen) {
+      push();
+      for (let i = 0; i < absatz.length; i += maxZeichen) {
+        chunks.push(absatz.slice(i, i + maxZeichen).trim());
+      }
+      continue;
+    }
+    if (aktuell.length + absatz.length + 2 > maxZeichen) push();
+    aktuell = aktuell ? `${aktuell}\n\n${absatz}` : absatz;
+  }
+  push();
+  return chunks;
+}
+
 /** Übersetzt Text über die lokale LibreTranslate-Instanz.
  *  v1.22.2: URL-Fallback-Kette — Container-Name, Docker-Host-Gateway und LAN-IP
  *  werden nacheinander probiert (Compose-Netzwerke sind getrennt), die erste
@@ -58,7 +81,7 @@ export async function uebersetzeText(text: string, ziel = "de", quelle = "auto")
     const url = `${basis}/translate`;
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 12000);
+      const timeout = setTimeout(() => controller.abort(), 300000);
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
