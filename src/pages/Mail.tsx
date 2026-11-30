@@ -334,7 +334,7 @@ export default function MailPostfach() {
           <Resizer onDrag={(dx) => setListeBreite(listeBreite + dx)} />
           {/* Spalte 3: Vorschau (rechts, Outlook-Lesefenster) */}
           {vorschau !== null && (
-            <div className={vollbild ? "fixed inset-0 z-50 flex flex-col bg-white p-4" : "contents"}>
+            <div className={vollbild ? "fixed inset-0 z-50 flex flex-col overflow-y-auto bg-white p-4" : "contents"}>
               {vollbild && (
                 <div className="mb-2 flex justify-end">
                   <Button size="sm" variant="outline" onClick={() => setVollbild(false)}>Vollbild schließen (Esc)</Button>
@@ -1319,7 +1319,7 @@ export function MailDetail({ id, kompakt, onAntworten, onTabOeffnen, onAusklappe
   const [adressDialog, setAdressDialog] = useState<{ name: string | null; adresse: string } | null>(null);
   // v1.22.1: Übersetzung (lokale LibreTranslate, Cache) + Original/Toggle
   const [uebersetzung, setUebersetzung] = useState<{ text: string; gecached: boolean } | null>(null);
-  const [zeigeUebersetzung, setZeigeUebersetzung] = useState(false);
+  const [ansicht, setAnsicht] = useState<"original" | "uebersetzung" | "beide">("original");
   const [uebersetzungFehler, setUebersetzungFehler] = useState("");
   // v1.22.5 (#241): Chunk-Loop mit Fortschrittsanzeige (Teil x/y) — langsame Instanzen
   const [fortschritt, setFortschritt] = useState<{ index: number; anzahl: number } | null>(null);
@@ -1331,15 +1331,17 @@ export function MailDetail({ id, kompakt, onAntworten, onTabOeffnen, onAusklappe
       let anzahl = 1;
       for (let i = 0; i < anzahl; i++) {
         setFortschritt({ index: i + 1, anzahl });
+        // #242: 2-Spalten-Streaming — jeder fertige Block erscheint sofort rechts
+        setAnsicht("beide");
         const r = await utils.postfach.uebersetzenChunk.fetch({ mailId: id, index: i });
         anzahl = r.anzahl;
         if (r.gekuerzt) setGekuerzt(true);
         teile.push(r.text);
+        setUebersetzung({ text: teile.join("\n\n"), gecached: false });
       }
       const volltext = teile.join("\n\n");
       await utils.client.postfach.uebersetzenFinal.mutate({ mailId: id, volltext });
       setUebersetzung({ text: volltext, gecached: false });
-      setZeigeUebersetzung(true);
       setFortschritt(null);
     } catch (e) {
       setUebersetzungFehler(e instanceof Error ? e.message : String(e));
@@ -1348,7 +1350,7 @@ export function MailDetail({ id, kompakt, onAntworten, onTabOeffnen, onAusklappe
   };
   useEffect(() => {
     setUebersetzung(null);
-    setZeigeUebersetzung(false);
+    setAnsicht("original");
     setUebersetzungFehler("");
     setGekuerzt(false);
     if (mail.data?.uebersetzungDeutsch) {
@@ -1380,6 +1382,36 @@ export function MailDetail({ id, kompakt, onAntworten, onTabOeffnen, onAusklappe
   if (mail.isLoading) return <div className="flex-1 rounded-lg border border-neutral-200 bg-white p-5 text-sm text-neutral-400">Lade …</div>;
   if (!mail.data) return <div className="flex-1 rounded-lg border border-neutral-200 bg-white p-5 text-sm text-red-600">Mail nicht gefunden.</div>;
   const m = mail.data;
+
+  const originalKoerper = m.textHtml && (() => {
+    const sichtbar = m.textHtml
+      .replace(/<style[\s\S]*?<\/style>/gi, "")
+      .replace(/<[^>]+>/g, "")
+      .replace(/&nbsp;/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return sichtbar.length > 0;
+  })() ? (
+    <iframe
+      sandbox=""
+      title="Mail-Inhalt"
+      srcDoc={
+        bilderErlaubt || (JSON.parse(localStorage.getItem("mail-bilder-absender") ?? "[]") as string[]).includes(m.absenderAdresse ?? "")
+          ? m.textHtml
+          : m.textHtml.replace(/<img([^>]*?)src=["']https?:\/\/[^"']*["']/gi, '<div$1style="display:inline-block;min-width:60px;padding:6px 10px;border:1px dashed #d6d3d1;border-radius:6px;color:#a8a29e;font-size:11px" data-blocked-img="1">[externes Bild]</div')
+      }
+      className="h-full min-h-[380px] w-full rounded-md border border-neutral-100"
+    />
+  ) : (m.textPlain ?? "").trim() ? (
+    <pre className="whitespace-pre-wrap font-sans text-sm text-neutral-800">{(m.textPlain ?? "").replace(/\t/g, "    ")}</pre>
+  ) : (
+    <div className="flex h-full min-h-[200px] flex-col items-center justify-center gap-2 rounded-md border border-dashed border-neutral-200 p-6 text-center">
+      <Paperclip className="h-8 w-8 text-neutral-300" />
+      <p className="max-w-sm text-sm text-neutral-500">
+        Diese Nachricht hat keinen Textkörper — der Inhalt steckt in der Termin-Einladung (siehe Karte oben) bzw. den Anhängen.
+      </p>
+    </div>
+  );
 
   // v1.22.1: Button-Handler (Split-Buttons)
   const antworten = () => {
@@ -1425,7 +1457,10 @@ export function MailDetail({ id, kompakt, onAntworten, onTabOeffnen, onAusklappe
     a.click();
   };
   const druckenPdf = () => {
-    const inhalt = m.textHtml ?? `<pre style="white-space:pre-wrap">${(m.textPlain ?? "").replace(/</g, "&lt;")}</pre>`;
+    // #242: Wenn die Übersetzung sichtbar ist, wird auch diese gedruckt (nicht das Original)
+    const inhalt = ansicht !== "original" && uebersetzung
+      ? `<pre style="white-space:pre-wrap">${uebersetzung.text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</pre>`
+      : (m.textHtml ?? `<pre style="white-space:pre-wrap">${(m.textPlain ?? "").replace(/</g, "&lt;")}</pre>`);
     const w = window.open("", "_blank");
     if (!w) return;
     w.document.write(`<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>${(m.betreff ?? "(kein Betreff)").replace(/</g, "&lt;")}</title>
@@ -1521,9 +1556,17 @@ ${inhalt}
             </Button>
           )}
           {uebersetzung && (
-            <Button variant="outline" size="sm" onClick={() => setZeigeUebersetzung(!zeigeUebersetzung)}>
-              <Languages className="mr-1.5 h-4 w-4" /> {zeigeUebersetzung ? "Original" : "Übersetzung"}
-            </Button>
+            <div className="flex rounded-md border border-neutral-200 text-xs">
+              {(["original", "beide", "uebersetzung"] as const).map((a) => (
+                <button
+                  key={a}
+                  className={`px-2.5 py-1.5 first:rounded-l-md last:rounded-r-md ${ansicht === a ? "bg-teal-600 text-white" : "text-neutral-600 hover:bg-neutral-50"}`}
+                  onClick={() => setAnsicht(a)}
+                >
+                  {a === "original" ? "Original" : a === "beide" ? "Beide" : "Übersetzung"}
+                </button>
+              ))}
+            </div>
           )}
           <Button
             variant="outline" size="sm"
@@ -1612,8 +1655,21 @@ ${inhalt}
         );
       })()}
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3.5">
-        {zeigeUebersetzung && uebersetzung ? (
+      <div className="relative min-h-0 flex-1 overflow-y-auto p-3.5">
+        {ansicht === "beide" && uebersetzung ? (
+          <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 md:grid-cols-2">
+            <div className="min-w-0">
+              <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-neutral-400">Original</p>
+              {originalKoerper}
+            </div>
+            <div className="min-w-0 border-l border-neutral-200 pl-3">
+              <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-teal-600">
+                Übersetzung {fortschritt ? `(Teil ${fortschritt.index}/${fortschritt.anzahl} läuft …)` : ""}
+              </p>
+              <pre className="whitespace-pre-wrap font-sans text-sm text-neutral-800">{uebersetzung.text}</pre>
+            </div>
+          </div>
+        ) : ansicht === "uebersetzung" && uebersetzung ? (
           <div>
             <div className="mb-3 inline-flex items-center gap-2 rounded-full bg-teal-50 px-3 py-1 text-xs text-teal-800">
               <Languages className="h-3.5 w-3.5" /> automatisch übersetzt (lokale Instanz){gekuerzt ? " · Text gekürzt (sehr lange Mail)" : ""}
@@ -1623,35 +1679,12 @@ ${inhalt}
             </div>
             <pre className="whitespace-pre-wrap font-sans text-sm text-neutral-800">{uebersetzung.text}</pre>
           </div>
-        ) : m.textHtml && (() => {
-          // v1.21.10: HTML-Hüllen ohne sichtbaren Text (nur &nbsp;/Styles) zählen als leer
-          const sichtbar = m.textHtml
-            .replace(/<style[\s\S]*?<\/style>/gi, "")
-            .replace(/<[^>]+>/g, "")
-            .replace(/&nbsp;/g, " ")
-            .replace(/\s+/g, " ")
-            .trim();
-          return sichtbar.length > 0;
-        })() ? (
-          <iframe
-            sandbox=""
-            title="Mail-Inhalt"
-            srcDoc={
-              bilderErlaubt || (JSON.parse(localStorage.getItem("mail-bilder-absender") ?? "[]") as string[]).includes(m.absenderAdresse ?? "")
-                ? m.textHtml
-                : m.textHtml.replace(/<img([^>]*?)src=["']https?:\/\/[^"']*["']/gi, '<div$1style="display:inline-block;min-width:60px;padding:6px 10px;border:1px dashed #d6d3d1;border-radius:6px;color:#a8a29e;font-size:11px" data-blocked-img="1">[externes Bild]</div')
-            }
-            className="h-full min-h-[380px] w-full rounded-md border border-neutral-100"
-          />
-        ) : (m.textPlain ?? "").trim() ? (
-          <pre className="whitespace-pre-wrap font-sans text-sm text-neutral-800">{(m.textPlain ?? "").replace(/\t/g, "    ")}</pre>
-        ) : (
-          // v1.21.9: reine Anhang-/Kalender-Mails haben keinen Textkörper — Hinweis statt Leere
-          <div className="flex h-full min-h-[200px] flex-col items-center justify-center gap-2 rounded-md border border-dashed border-neutral-200 p-6 text-center">
-            <Paperclip className="h-8 w-8 text-neutral-300" />
-            <p className="max-w-sm text-sm text-neutral-500">
-              Diese Nachricht hat keinen Textkörper — der Inhalt steckt in der Termin-Einladung (siehe Karte oben) bzw. den Anhängen.
-            </p>
+        ) : originalKoerper}
+        {fortschritt && ansicht !== "beide" && (
+          <div className="absolute inset-0 z-10 flex items-center justify-center bg-white/80">
+            <div className="flex items-center gap-2 rounded-lg border border-teal-200 bg-white px-4 py-2 text-sm text-teal-800 shadow-lg">
+              <RefreshCw className="h-4 w-4 animate-spin" /> Teil {fortschritt.index}/{fortschritt.anzahl} wird übersetzt …
+            </div>
           </div>
         )}
       </div>
