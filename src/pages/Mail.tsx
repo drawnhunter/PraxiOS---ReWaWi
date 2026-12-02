@@ -329,6 +329,12 @@ export default function MailPostfach() {
               vorschau={vorschau} onVorschau={setVorschau}
               q={q} filter={filter} sortWahl={sortWahl}
               seite={seite} setSeite={setSeite}
+              onEntwurfKopie={(e) => oeffneVerfassen({
+                empfaenger: e.empfaenger ?? "", cc: e.cc ?? "", bcc: e.bcc ?? "",
+                betreff: e.betreff ?? "", html: e.text ?? "<p><br></p>",
+                kontoId: e.kontoId ?? kontoId, entwurfId: null,
+                anhaenge: e.anhaengeParsed,
+              })}
             />
           </div>
           <Resizer onDrag={(dx) => setListeBreite(listeBreite + dx)} />
@@ -1085,7 +1091,7 @@ function RegelnSektion() {
 }
 
 /* ═══ Spalte 2: Mail-Liste ═══ */
-function MailListe({ kontoId, ordner, vorschau, onVorschau, q, filter, sortWahl, seite, setSeite }: {
+function MailListe({ kontoId, ordner, vorschau, onVorschau, q, filter, sortWahl, seite, setSeite, onEntwurfKopie }: {
   kontoId: number | null; ordner: string | null;
   vorschau: number | null; onVorschau: (v: number | null) => void;
   q: string;
@@ -1093,6 +1099,7 @@ function MailListe({ kontoId, ordner, vorschau, onVorschau, q, filter, sortWahl,
   sortWahl: SortWahl;
   seite: number;
   setSeite: (v: number) => void;
+  onEntwurfKopie: (e: EntwurfEintrag) => void;
 }) {
 
   const [sortBy, sortDir] = sortWahl.split("_") as ["datum" | "absender" | "groesse", "asc" | "desc"];
@@ -1186,6 +1193,37 @@ function MailListe({ kontoId, ordner, vorschau, onVorschau, q, filter, sortWahl,
             </div>
           </button>
         ))}
+
+        {/* v1.22.7: gesendete Entwürfe als Suchergebnisse (eigene Versendungen finden) */}
+        {(liste.data?.entwuerfeGesendet ?? []).length > 0 && (
+          <div className="border-t border-neutral-200 bg-teal-50/40 px-3 py-1.5 text-[11px] font-medium uppercase tracking-wide text-teal-700">
+            Eigene Versendungen (Entwürfe)
+          </div>
+        )}
+        {(liste.data?.entwuerfeGesendet ?? []).map((e) => {
+          let anhaengeParsed: EntwurfEintrag["anhaengeParsed"] = [];
+          try { anhaengeParsed = e.anhaenge ? JSON.parse(e.anhaenge) : []; } catch { /* egal */ }
+          return (
+            <button
+              key={`e${e.id}`}
+              onClick={() => onEntwurfKopie({ ...e, anhaengeParsed })}
+              className="flex w-full flex-col border-b border-teal-100 bg-teal-50/30 px-3 py-2 text-left hover:bg-teal-50"
+              title="Als Kopie erneut verwenden (der Versand-Beleg bleibt unverändert)"
+            >
+              <div className="flex w-full items-center gap-2">
+                <Badge variant="outline" className="shrink-0 border-teal-300 text-[10px] text-teal-700">Entwurf</Badge>
+                <span className="min-w-0 flex-1 truncate text-sm font-medium text-neutral-700">
+                  {e.betreff || "(kein Betreff)"}
+                </span>
+                <span className="shrink-0 text-[11px] tabular-nums text-neutral-400">{e.updatedAt ? datumFmt(e.updatedAt) : "—"}</span>
+              </div>
+              <div className="mt-0.5 flex w-full items-center gap-2 pl-4">
+                <span className="min-w-0 flex-1 truncate text-xs text-neutral-500">an {e.empfaenger || "—"}</span>
+                {(anhaengeParsed?.length ?? 0) > 0 && <Paperclip className="h-3 w-3 shrink-0 text-neutral-400" />}
+              </div>
+            </button>
+          );
+        })}
       </div>
       {liste.data && liste.data.gesamt > liste.data.proSeite && (
         <div className="flex items-center justify-between border-t border-neutral-200 px-2.5 py-1.5 text-sm">

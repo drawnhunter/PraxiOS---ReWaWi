@@ -2814,6 +2814,53 @@ app.get("/beleg/:id/text", async (c) => {
   return c.json({ ok: true, id, text: ergebnis.text, methode: ergebnis.methode, quelle: "on-demand+gespeichert", scanHinweis: ergebnis.text.trim().length < 150 });
 });
 
+/** Kundendokument an die Akte hochladen (#250): Labor/Bescheid/etc. als base64.
+ *  Kategorie frei wählbar (z. B. labor, bescheid, vertrag, sonstiges). */
+app.post("/kunde/:id/akte/dokument", async (c) => {
+  const id = Number(c.req.param("id"));
+  const body = await bodyLesen(c);
+  const { kundeDokumente, customers } = await import("@db/schema");
+  const db = getDb();
+  const kunde = await db.query.customers.findFirst({ where: eq(customers.id, id) });
+  if (!kunde) return c.json({ ok: false, fehler: "Kunde nicht gefunden." }, 404);
+  const dateiname = String(body.dateiname ?? "").trim();
+  const base64 = String(body.base64 ?? "").trim();
+  if (!dateiname || !base64) return c.json({ ok: false, fehler: "dateiname + base64 erforderlich." }, 400);
+  const mime = String(body.mime ?? "application/octet-stream").slice(0, 60);
+  const kategorie = String(body.kategorie ?? "sonstiges").slice(0, 60);
+  const [{ id: dokId }] = await db
+    .insert(kundeDokumente)
+    .values({
+      customerId: id,
+      dateiname: dateiname.slice(0, 255),
+      base64,
+      mime,
+      kategorie,
+      bemerkung: body.bemerkung ? String(body.bemerkung).slice(0, 2000) : null,
+    })
+    .$returningId();
+  await audit("kunde_dokument_hochgeladen", { kundeId: id, dokumentId: dokId, dateiname, kategorie });
+  return c.json({ ok: true, id: dokId, kundeId: id, kategorie });
+});
+
+/** Dokumente einer Kundenakte auflisten (#250). */
+app.get("/kunde/:id/akte/dokumente", async (c) => {
+  const id = Number(c.req.param("id"));
+  const { kundeDokumente, customers } = await import("@db/schema");
+  const db = getDb();
+  const kunde = await db.query.customers.findFirst({ where: eq(customers.id, id) });
+  if (!kunde) return c.json({ ok: false, fehler: "Kunde nicht gefunden." }, 404);
+  const rows = await db.select().from(kundeDokumente).where(eq(kundeDokumente.customerId, id));
+  return c.json({
+    anzahl: rows.length,
+    dokumente: rows.map((d) => ({
+      id: d.id, dateiname: d.dateiname, mime: d.mime, kategorie: d.kategorie,
+      bemerkung: d.bemerkung, erstelltAm: d.createdAt,
+      base64: c.req.query("inhalt") === "1" ? d.base64 : undefined,
+    })),
+  });
+});
+
 /** Bulk-Aktion auf Belege (#217): z. B. medizinische Altbelege bereinigen.
  *  GoBD-Guard gilt pro Beleg (bezahlt/freigegeben → wird nicht gelöscht). */
 app.post("/belege/bulk", async (c) => {
@@ -3422,6 +3469,20 @@ app.post("/mail/:id/als-termin", async (c) => {
     .$returningId();
   await audit("mail_als_termin", { mailId, terminId: id, datum });
   return c.json({ ok: true, id, datum, titel });
+});
+
+// #248.3: DB-Fehlertexte für Agenten lesbar machen (statt generischem 500).
+// Passwörter/Credentials werden NICHT durchgereicht.
+app.onError((err, c) => {
+  const msg = err instanceof Error ? err.message : String(err);
+  const istDataTooLong = /data too long|too large|packet/i.test(msg);
+  console.error(`[agent] Fehler: ${msg.slice(0, 300)}`);
+  return c.json({
+    ok: false,
+    fehler: istDataTooLong
+      ? `Datenbank-Limit überschritten (Anhang zu groß): ${msg.slice(0, 300)}`
+      : `Interner Fehler: ${msg.slice(0, 300)}`,
+  }, istDataTooLong ? 413 : 500);
 });
 
 export default app;

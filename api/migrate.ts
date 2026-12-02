@@ -159,6 +159,21 @@ export const NEUE_SPALTEN: { tabelle: string; spalte: string; ddl: string }[] = 
 // und muss daher am Ende stehen.
 const NEUE_TABELLEN: { tabelle: string; ddl: string }[] = [
   {
+    tabelle: "kunde_dokumente",
+    ddl: `CREATE TABLE IF NOT EXISTS kunde_dokumente (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      customer_id BIGINT UNSIGNED NOT NULL,
+      dateiname VARCHAR(255) NOT NULL,
+      base64 MEDIUMTEXT NOT NULL,
+      mime VARCHAR(60) NOT NULL,
+      kategorie VARCHAR(60) NOT NULL DEFAULT 'sonstiges',
+      bemerkung TEXT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX kunde_dokumente_kunde (customer_id),
+      CONSTRAINT fk_kunde_dokumente_kunde FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE
+    )`,
+  },
+  {
     tabelle: "agent_tokens",
     ddl: `CREATE TABLE IF NOT EXISTS agent_tokens (
       id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -712,7 +727,16 @@ const SCHEMA_UPDATES: { name: string; check: (db: string) => string; ddl: string
 ];
 
 const NEUE_INDIZES: { tabelle: string; index: string; ddl: string }[] = [
+  { tabelle: "mail_entwuerfe", index: "anhaenge_mediumtext", ddl: "ALTER TABLE mail_entwuerfe MODIFY anhaenge MEDIUMTEXT" },
+  { tabelle: "mail_mails", index: "anhaenge_mediumtext", ddl: "ALTER TABLE mail_mails MODIFY anhaenge MEDIUMTEXT" },
+  { tabelle: "incoming_invoices", index: "beleg_base64_mediumtext", ddl: "ALTER TABLE incoming_invoices MODIFY beleg_base64 MEDIUMTEXT" },
   { tabelle: "users", index: "users_username_unique", ddl: "ALTER TABLE users ADD UNIQUE INDEX users_username_unique (username)" },
+];
+
+const MEDIUMTEXT_MIGRATIONEN: { tabelle: string; spalte: string; ddl: string }[] = [
+  { tabelle: "mail_entwuerfe", spalte: "anhaenge", ddl: "ALTER TABLE mail_entwuerfe MODIFY anhaenge MEDIUMTEXT" },
+  { tabelle: "mail_mails", spalte: "anhaenge", ddl: "ALTER TABLE mail_mails MODIFY anhaenge MEDIUMTEXT" },
+  { tabelle: "incoming_invoices", spalte: "beleg_base64", ddl: "ALTER TABLE incoming_invoices MODIFY beleg_base64 MEDIUMTEXT" },
 ];
 
 export async function migriereFehlendeSpalten(): Promise<void> {
@@ -783,6 +807,25 @@ export async function migriereFehlendeSpalten(): Promise<void> {
       }
     } catch (e) {
       const msg = `Index ${i.index}: ${e instanceof Error ? e.message : String(e)}`;
+      fehler.push(msg);
+      console.error(`[migrate] FEHLER bei ${msg}`);
+    }
+  }
+
+  // #248: TEXT→MEDIUMTEXT nur, wenn die Spalte noch TEXT ist (kein ALTER pro Boot)
+  for (const m of MEDIUMTEXT_MIGRATIONEN) {
+    try {
+      const [rows] = (await db.execute(
+        sql.raw(
+          `SELECT COLUMN_TYPE AS v FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='${dbName}' AND TABLE_NAME='${m.tabelle}' AND COLUMN_NAME='${m.spalte}' AND COLUMN_TYPE='mediumtext'`,
+        ),
+      )) as unknown as [{ v: string }[], unknown];
+      if (rows.length === 0) {
+        console.log(`[migrate] ~ ${m.tabelle}.${m.spalte} → MEDIUMTEXT`);
+        await db.execute(sql.raw(m.ddl));
+      }
+    } catch (e) {
+      const msg = `MEDIUMTEXT ${m.tabelle}.${m.spalte}: ${e instanceof Error ? e.message : String(e)}`;
       fehler.push(msg);
       console.error(`[migrate] FEHLER bei ${msg}`);
     }

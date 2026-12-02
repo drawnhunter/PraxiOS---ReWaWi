@@ -638,7 +638,22 @@ export const belegKlaerungen = mysqlTable("beleg_klaerungen", {
   updatedAt: timestamp("updated_at").notNull().defaultNow().onUpdateNow(),
 });
 
-// ── Kanzlei-Zugriffsprotokoll (GoBD): jeder lesende Zugriff der Rolle kanzlei ─
+// ── Kundendokumente (#250): Dokumentenarchiv pro Kunde (Akte) — Labor, Bescheide,
+// Verträge etc. als eigene Datensätze mit Kategorie, base64 (MEDIUMTEXT) ──────
+export const kundeDokumente = mysqlTable("kunde_dokumente", {
+  id: serial("id").primaryKey(),
+  customerId: bigint("customer_id", { mode: "number", unsigned: true })
+    .notNull()
+    .references(() => customers.id, { onDelete: "cascade" }),
+  dateiname: varchar("dateiname", { length: 255 }).notNull(),
+  base64: mediumtext("base64").notNull(),
+  mime: varchar("mime", { length: 60 }).notNull(),
+  kategorie: varchar("kategorie", { length: 60 }).notNull().default("sonstiges"),
+  bemerkung: text("bemerkung"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+// ── Kanzlei-Zugriffsprotokoll (GoBD): jeder lesender Zugriff der Rolle kanzlei ─
 export const kanzleiLog = mysqlTable("kanzlei_log", {
   id: serial("id").primaryKey(),
   userId: bigint("user_id", { mode: "number", unsigned: true }),

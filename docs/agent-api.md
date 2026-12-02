@@ -1,4 +1,4 @@
-# ReWaWi Agent-API — Leitfaden (Stand v1.22.4)
+# ReWaWi Agent-API — Leitfaden (Stand v1.22.7)
 
 Vollständige Endpunkt-Referenz der REST-API für externe Agenten (Kimi Claw).
 
@@ -372,6 +372,15 @@ Zahlungsstand korrigieren (v1.21.4), z. B. falsch als „bezahlt" markierter Bel
 Freigabe-Status setzen (audit-logged, GoBD-nachvollziehbar).
 **Body:** `{zustand*: "neu"|"geprueft"|"freigegeben"}`
 **Antwort:** `{ok: true, id, zustand}`
+
+### POST /kunde/:id/akte/dokument (v1.22.7, #250)
+Dokument in die Kundenakte hochladen (Labor, Bescheid, Vertrag etc. als base64).
+**Body:** `{dateiname*: string, base64*: string, mime?: string, kategorie?: string (Default "sonstiges"), bemerkung?: string}`
+**Antwort:** `{ok: true, id, kundeId, kategorie}`
+
+### GET /kunde/:id/akte/dokumente (v1.22.7, #250)
+Dokumente einer Kundenakte auflisten. `&inhalt=1` liefert base64 mit.
+**Antwort:** `{anzahl, dokumente: [{id, dateiname, mime, kategorie, bemerkung, erstelltAm, base64?}]}`
 
 ### POST /belege/bulk (v1.22.4, #217)
 Bulk-Aktion auf Belege — z. B. medizinische Altbelege bereinigen. GoBD-Guard pro Beleg (bezahlt/freigegeben wird nicht gelöscht, mit Grund in der Antwort).

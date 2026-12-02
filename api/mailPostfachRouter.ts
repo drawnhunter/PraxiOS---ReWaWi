@@ -192,10 +192,33 @@ export const mailPostfachRouter = createRouter({
         .select({ gesamt: sql<string>`COUNT(*)` })
         .from(mailMails)
         .where(bedingungen.length ? and(...bedingungen) : undefined);
+      // v1.22.7: gesendete Entwürfe (mail_entwuerfe.status=gesendet) MIT in die
+      // Suche einbeziehen — sonst findet man nur empfangene Mails, nie eigene Versendungen.
+      let entwuerfeGesendet: {
+        id: number; betreff: string | null; empfaenger: string | null;
+        cc: string | null; bcc: string | null; kontoId: number | null; quelle: string;
+        updatedAt: Date; text: string | null; anhaenge: string | null;
+      }[] = [];
+      if (input.q?.trim() && seite === 1) {
+        const { mailEntwuerfe } = await import("@db/schema");
+        const eRows = await db
+          .select()
+          .from(mailEntwuerfe)
+          .where(and(isNull(mailEntwuerfe.geloeschtAm), eq(mailEntwuerfe.status, "gesendet")))
+          .orderBy(desc(mailEntwuerfe.updatedAt))
+          .limit(30);
+        entwuerfeGesendet = eRows.filter((e) => suchTreffer(e, input.q!.trim())).map((e) => ({
+          id: e.id, betreff: e.betreff, empfaenger: e.empfaenger,
+          cc: e.cc, bcc: e.bcc, kontoId: e.kontoId, quelle: e.quelle,
+          updatedAt: e.updatedAt, text: e.text, anhaenge: e.anhaenge,
+        }));
+      }
+
       return {
         gesamt: Number(gesamt),
         seite,
         proSeite: PRO_SEITE,
+        entwuerfeGesendet,
         mails: rows.map((m) => ({
           id: m.id,
           kontoId: m.kontoId,
@@ -445,27 +468,46 @@ export const mailPostfachRouter = createRouter({
     .query(async ({ input }) => {
       const db = getDb();
       const q = input.q?.trim().toLowerCase() ?? "";
-      const kartei = await db.query.kontakte.findMany();
-      const ausKartei = kartei
-        .filter((k) => !q || k.name.toLowerCase().includes(q) || k.email.toLowerCase().includes(q))
-        .map((k) => ({ name: k.name, email: k.email, quelle: "kartei" as const }));
-      const kunden = await db.query.customers.findMany();
-      const ausKunden = kunden
-        .filter((k) => k.email && (!q || k.name.toLowerCase().includes(q) || k.email.toLowerCase().includes(q)))
-        .map((k) => ({ name: k.name, email: k.email!, quelle: "kunde" as const }));
-      const mails = await db
-        .select({ name: mailMails.absenderName, email: mailMails.absenderAdresse })
-        .from(mailMails);
-      const ausMails = mails
-        .filter((m) => m.email && (!q || (m.name ?? "").toLowerCase().includes(q) || m.email.toLowerCase().includes(q)))
-        .map((m) => ({ name: m.name ?? m.email!, email: m.email!, quelle: "mail" as const }));
-      const gesehen = new Set<string>();
-      return [...ausKartei, ...ausKunden, ...ausMails].filter((k) => {
-        const key = k.email.toLowerCase();
-        if (gesehen.has(key)) return false;
-        gesehen.add(key);
-        return true;
-      }).slice(0, 20);
+      // v1.22.7: Vorschläge aus ALLEM (Kartei, Kunden, Lieferanten, Mail-Historie),
+      // dedupliziert nach E-Mail und sortiert nach Mail-Häufigkeit + Name.
+      const { mailEntwuerfe } = await import("@db/schema");
+      const [kartei, kunden, lieferanten, mails, entwuerfe] = await Promise.all([
+        db.query.kontakte.findMany(),
+        db.query.customers.findMany(),
+        db.query.suppliers.findMany(),
+        db.select({ name: mailMails.absenderName, email: mailMails.absenderAdresse }).from(mailMails),
+        db.select({ empfaenger: mailEntwuerfe.empfaenger }).from(mailEntwuerfe),
+      ]);
+
+      const haeufigkeit = new Map<string, number>();
+      const zaehlen = (email: string | null | undefined) => {
+        if (!email) return;
+        const key = email.toLowerCase();
+        haeufigkeit.set(key, (haeufigkeit.get(key) ?? 0) + 1);
+      };
+      for (const m of mails) zaehlen(m.email);
+      for (const e of entwuerfe) {
+        for (const addr of (e.empfaenger ?? "").split(",")) zaehlen(addr.trim());
+      }
+
+      type Vorschlag = { name: string; email: string; quelle: string };
+      const alle: Vorschlag[] = [
+        ...kartei.map((k) => ({ name: k.name, email: k.email, quelle: "kartei" })),
+        ...kunden.filter((k) => k.email).map((k) => ({ name: k.name, email: k.email!, quelle: "kunde" })),
+        ...lieferanten.filter((l) => l.email).map((l) => ({ name: l.name, email: l.email!, quelle: "lieferant" })),
+        ...mails.filter((m) => m.email).map((m) => ({ name: m.name ?? m.email!, email: m.email!, quelle: "mail" })),
+      ];
+      const beste = new Map<string, Vorschlag>();
+      for (const v of alle) {
+        const key = v.email.toLowerCase();
+        const passt = !q || v.name.toLowerCase().includes(q) || key.includes(q);
+        if (!passt) continue;
+        if (!beste.has(key)) beste.set(key, v);
+      }
+      return [...beste.values()]
+        .sort((a, b) => (haeufigkeit.get(b.email.toLowerCase()) ?? 0) - (haeufigkeit.get(a.email.toLowerCase()) ?? 0)
+          || a.name.localeCompare(b.name))
+        .slice(0, 20);
     }),
 
   /** Mail/Anhang als Eingangsbeleg anlegen (Buchhaltungs-Kurzweg). */
@@ -843,3 +885,25 @@ export const mailPostfachRouter = createRouter({
       return { ok: true };
     }),
 });
+
+/** Suchtreffer für gesendete Entwürfe (v1.22.7): Operatoren-Teilmenge (to/betreff/text)
+ *  + Freitext über Empfänger, Betreff, Inhalt und Anhang-Namen (UND-Verknüpfung). */
+function suchTreffer(
+  e: { empfaenger: string | null; betreff: string | null; text: string | null; anhaenge: string | null },
+  q: string,
+): boolean {
+  const werte = [e.empfaenger, e.betreff, e.text, e.anhaenge].map((x) => (x ?? "").toLowerCase());
+  return q.toLowerCase().split(/\s+/).every((token) => {
+    const m = token.match(/^(to|betreff|subject|text):(.+)$/i);
+    if (m) {
+      const [, feld, wert] = m;
+      if (feld === "to") return werte[0].includes(wert);
+      if (feld === "betreff" || feld === "subject") return werte[1].includes(wert);
+      if (feld === "text") return werte[2].includes(wert) || werte[3].includes(wert);
+    }
+    if (/^has:attachment$/i.test(token)) return Boolean(e.anhaenge && e.anhaenge !== "[]" && e.anhaenge !== "null");
+    if (/^is:/i.test(token)) return true;
+    if (/^(from|before|after):/i.test(token)) return true; // bei Entwürfen nicht einschränkend
+    return werte.some((w) => w.includes(token));
+  });
+}
