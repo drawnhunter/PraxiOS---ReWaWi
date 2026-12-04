@@ -691,7 +691,7 @@ function AdressDialog({ name, adresse, kontoId, onMail, onSchliessen }: {
   useEffect(() => {
     let aktiv = true;
     utils.kontakte.liste.fetch({ q: adresse })
-      .then((r) => { if (aktiv) setKontakt(r.find((k) => k.email.toLowerCase() === adresse.toLowerCase()) ?? null); })
+      .then((r) => { if (aktiv) setKontakt(r.find((k) => k.email?.toLowerCase() === adresse.toLowerCase()) ?? null); })
       .catch(() => aktiv && setKontakt(null));
     return () => { aktiv = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps

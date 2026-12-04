@@ -4,7 +4,8 @@
 import { z } from "zod";
 import { authedQuery, createRouter } from "./middleware";
 import { getDb } from "./queries/connection";
-import { mailLog, invoices, customers, offers, creditNotes } from "@db/schema";
+import { mailLog, invoices, offers, creditNotes } from "@db/schema";
+import { kundeFinden, kundeSpeichern, listeKunden } from "./lib/kontaktstamm";
 import { eq, desc } from "drizzle-orm";
 import { ladeSmtp } from "./lib/smtp";
 import { renderBelegPdf } from "./pdf";
@@ -88,9 +89,7 @@ export const mailRouter = createRouter({
     .query(async ({ input }) => {
       const { werte, firmaEmail, kundeName } = await ladeVorlagenWerte(input.art, input.id);
       const titel = ARTIKEL[input.art].titel;
-      const kundenRow = await getDb().query.customers.findFirst({
-        where: (k, { eq: e }) => e(k.name, kundeName),
-      });
+      const kundenRow = (await listeKunden(undefined, true)).find((k) => k.name === kundeName);
       const betreff =
         input.art === "reminder"
           ? ersetzePlatzhalter("Zahlungserinnerung zu Rechnung {nummer}", werte)
@@ -154,9 +153,7 @@ export const mailRouter = createRouter({
         });
         if (r && r.status !== "entwurf") {
           const firma = await ladeFirmaLive();
-          const kundeRow = await db.query.customers.findFirst({
-            where: eq(customers.id, r.customerId),
-          });
+          const kundeRow = await kundeFinden(r.customerId);
           const snap = r.firmenSnapshot ? JSON.parse(r.firmenSnapshot) : null;
           const bankSnap = r.bankSnapshot ? JSON.parse(r.bankSnapshot) : null;
           const xml = erzeugeXrechnung({
@@ -242,9 +239,9 @@ export const mailRouter = createRouter({
               : await db.query.creditNotes.findFirst({ where: eq(creditNotes.id, input.id) });
           const kundenId = (belegRow as { customerId?: number } | undefined)?.customerId;
           if (kundenId) {
-            const kundeRow = await db.query.customers.findFirst({ where: eq(customers.id, kundenId) });
+            const kundeRow = await kundeFinden(kundenId);
             if (kundeRow && kundeRow.email !== input.empfaenger) {
-              await db.update(customers).set({ email: input.empfaenger }).where(eq(customers.id, kundenId));
+              await kundeSpeichern({ email: input.empfaenger }, kundenId);
             }
           }
         } catch (e) {

@@ -183,11 +183,11 @@ export async function legeLieferscheinAusNemAn(
   dateiname: string,
 ): Promise<{ id: number }> {
   const { getDb } = await import("../queries/connection");
-  const { deliveryNotes, deliveryNoteItems, customers } = await import("@db/schema");
-  const { eq } = await import("drizzle-orm");
+  const { deliveryNotes, deliveryNoteItems } = await import("@db/schema");
+  const { kundeFinden } = await import("./kontaktstamm");
 
   const db = getDb();
-  const kunde = await db.query.customers.findFirst({ where: eq(customers.id, customerId) });
+  const kunde = await kundeFinden(customerId);
   if (!kunde) throw new Error("Kunde nicht gefunden.");
 
   const [{ id }] = await db

@@ -41,7 +41,7 @@ export interface QuellEintrag {
 export async function ladeQuellEintraege(von: string, bis: string): Promise<QuellEintrag[]> {
   const db = getDb();
   const heute = heuteBerlin();
-  const { invoices, incomingInvoices, reminders, postEingang, suppliers } = await import("@db/schema");
+  const { invoices, incomingInvoices, reminders, postEingang, kontakte } = await import("@db/schema");
   const { isNull, isNotNull } = await import("drizzle-orm");
 
   const aus: QuellEintrag[] = [];
@@ -102,9 +102,9 @@ export async function ladeQuellEintraege(von: string, bis: string): Promise<Quel
 
   // Postmanager: Wiedervorlagen + fällige Posts
   const posts = await db
-    .select({ p: postEingang, lieferantName: suppliers.name })
+    .select({ p: postEingang, lieferantName: kontakte.name })
     .from(postEingang)
-    .leftJoin(suppliers, eq(postEingang.absenderLieferantId, suppliers.id))
+    .leftJoin(kontakte, eq(postEingang.absenderLieferantId, kontakte.lieferantId))
     .where(
       and(
         or(isNotNull(postEingang.faelligAm), isNotNull(postEingang.wiedervorlageAm)),

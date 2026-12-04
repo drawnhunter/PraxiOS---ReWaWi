@@ -4,7 +4,6 @@ import { getDb } from "./queries/connection";
 import {
   deliveryNotes,
   deliveryNoteItems,
-  customers,
   invoices,
   invoiceItems,
   companySettings,
@@ -13,6 +12,7 @@ import {
 import { eq, desc } from "drizzle-orm";
 import { nextNumber } from "./queries/invoicing";
 import { heuteBerlin } from "./lib/datum";
+import { kundeFinden, listeKunden } from "./lib/kontaktstamm";
 
 const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format: JJJJ-MM-TT");
 
@@ -64,10 +64,12 @@ async function ladeLieferscheinMitDetails(id: number) {
   const db = getDb();
   const ls = await db.query.deliveryNotes.findFirst({
     where: eq(deliveryNotes.id, id),
-    with: { items: true, invoice: true, customer: true },
+    with: { items: true, invoice: true },
   });
   if (ls?.items) ls.items.sort((a, b) => a.position - b.position);
-  return ls;
+  if (!ls) return undefined;
+  const customer = await kundeFinden(ls.customerId);
+  return { ...ls, customer: customer ?? null };
 }
 
 export const deliveryNoteRouter = createRouter({
@@ -87,9 +89,7 @@ export const deliveryNoteRouter = createRouter({
     .input(z.object({ customerId: z.number() }))
     .mutation(async ({ input }) => {
       const db = getDb();
-      const kunde = await db.query.customers.findFirst({
-        where: eq(customers.id, input.customerId),
-      });
+      const kunde = await kundeFinden(input.customerId);
       if (!kunde) throw new Error("Kunde nicht gefunden.");
       const [{ id }] = await db
         .insert(deliveryNotes)
@@ -118,7 +118,7 @@ export const deliveryNoteRouter = createRouter({
       const dok = parseNemDokument(Buffer.from(input.dateiBase64, "base64"));
       const [alleProdukte, alleKunden] = await Promise.all([
         db.query.products.findMany(),
-        db.query.customers.findMany(),
+        listeKunden(undefined, true),
       ]);
       const aktive = alleProdukte.filter((p) => p.aktiv);
 

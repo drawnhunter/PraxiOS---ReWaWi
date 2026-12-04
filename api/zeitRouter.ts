@@ -2,8 +2,9 @@
 import { z } from "zod";
 import { authedQuery, createRouter } from "./middleware";
 import { getDb } from "./queries/connection";
-import { customers, invoices, invoiceItems, mitarbeiter, products, zeiteintraege } from "@db/schema";
+import { kontakte, invoices, invoiceItems, mitarbeiter, products, zeiteintraege } from "@db/schema";
 import { and, asc, desc, eq, gte, isNull, lt, lte, sql } from "drizzle-orm";
+import { kundeFinden } from "./lib/kontaktstamm";
 
 const datumZeit = z.string().regex(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}$/, "Format: JJJJ-MM-TT HH:MM");
 
@@ -48,10 +49,10 @@ export const zeitRouter = createRouter({
   laufend: authedQuery.query(async () => {
     const db = getDb();
     const rows = await db
-      .select({ z: zeiteintraege, mitarbeiterName: mitarbeiter.name, kundeName: customers.name, farbe: mitarbeiter.farbe })
+      .select({ z: zeiteintraege, mitarbeiterName: mitarbeiter.name, kundeName: kontakte.name, farbe: mitarbeiter.farbe })
       .from(zeiteintraege)
       .leftJoin(mitarbeiter, eq(zeiteintraege.mitarbeiterId, mitarbeiter.id))
-      .leftJoin(customers, eq(zeiteintraege.customerId, customers.id))
+      .leftJoin(kontakte, eq(zeiteintraege.customerId, kontakte.kundenId))
       .where(isNull(zeiteintraege.bis))
       .orderBy(asc(zeiteintraege.von));
     return rows.map((r) => ({ ...r, stundenLaufend: stunden(r.z.von, null).toFixed(2) }));
@@ -121,10 +122,10 @@ export const zeitRouter = createRouter({
       if (input?.nurOffen) bed.push(eq(zeiteintraege.gesperrt, false), isNull(zeiteintraege.invoiceId));
       if (input?.q?.trim()) bed.push(lte(zeiteintraege.notiz, `%${input.q.trim()}%`));
       const rows = await db
-        .select({ z: zeiteintraege, mitarbeiterName: mitarbeiter.name, farbe: mitarbeiter.farbe, kundeName: customers.name })
+        .select({ z: zeiteintraege, mitarbeiterName: mitarbeiter.name, farbe: mitarbeiter.farbe, kundeName: kontakte.name })
         .from(zeiteintraege)
         .leftJoin(mitarbeiter, eq(zeiteintraege.mitarbeiterId, mitarbeiter.id))
-        .leftJoin(customers, eq(zeiteintraege.customerId, customers.id))
+        .leftJoin(kontakte, eq(zeiteintraege.customerId, kontakte.kundenId))
         .where(bed.length ? and(...bed) : undefined)
         .orderBy(desc(zeiteintraege.von), desc(zeiteintraege.id))
         .limit(1000);
@@ -223,7 +224,7 @@ export const zeitRouter = createRouter({
     )
     .mutation(async ({ input }) => {
       const db = getDb();
-      const kunde = await db.query.customers.findFirst({ where: eq(customers.id, input.customerId) });
+      const kunde = await kundeFinden(input.customerId);
       if (!kunde) throw new Error("Kunde nicht gefunden.");
       const produkt = input.produktId
         ? await db.query.products.findFirst({ where: eq(products.id, input.produktId) })
@@ -305,10 +306,10 @@ export const zeitRouter = createRouter({
       const start = new Date(`${input.jahr}-${String(input.monat).padStart(2, "0")}-01T00:00:00`);
       const ende = new Date(input.jahr, input.monat, 1);
       const rows = await db
-        .select({ z: zeiteintraege, mitarbeiterName: mitarbeiter.name, kundeName: customers.name })
+        .select({ z: zeiteintraege, mitarbeiterName: mitarbeiter.name, kundeName: kontakte.name })
         .from(zeiteintraege)
         .leftJoin(mitarbeiter, eq(zeiteintraege.mitarbeiterId, mitarbeiter.id))
-        .leftJoin(customers, eq(zeiteintraege.customerId, customers.id))
+        .leftJoin(kontakte, eq(zeiteintraege.customerId, kontakte.kundenId))
         .where(and(gte(zeiteintraege.von, start), lt(zeiteintraege.von, ende), sql`${zeiteintraege.bis} IS NOT NULL`));
       const proMitarbeiter = new Map<string, { gesamt: number; kunden: Map<string, number> }>();
       for (const r of rows) {

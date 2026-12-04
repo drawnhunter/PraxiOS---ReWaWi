@@ -574,19 +574,20 @@ SMTP-Verbindungstest (nodemailer verify) — macht fehlende/falsche Zugangsdaten
 ## Kontakte
 
 ### GET /kontakte?q=
-Kartei; `q` durchsucht name/email/firma.
-**Antwort:** `{anzahl, kontakte: [{id, name, email, telefon, firma, notiz, quelle, erstelltVon}]}`
+Gemeinsamer Kontaktstamm (Kartei, Kunden und Lieferanten); `q` durchsucht name/email/firma.
+**Antwort:** `{anzahl, kontakte: [{id, typ, kundenId, lieferantId, name, vorname, email, telefon, firma, strasse, hausnummer, plz, ort, land, notiz, archiviert, quelle, erstelltVon}]}`. `id` ist die Kartei-ID; `kundenId`/`lieferantId` sind die unveränderten IDs für Belege und übrige Endpunkte.
 
 ### POST /kontakt
-**Body:** `{name*: string, email*: string (muss gültig sein), telefon?, firma?, notiz?}` — 409 bei Duplikat-E-Mail.
+**Body:** `{name*: string, email*: string (muss gültig sein), telefon?, firma?, notiz?}` — 409 bei Duplikat-E-Mail. Legt einen allgemeinen Kontakt an; Kunden werden weiterhin über `POST /kunde` angelegt.
 **Antwort:** `{ok: true, id, name, email}`
 
 ### PUT /kontakt/:id
-**Body:** `{name?, email?, telefon?, firma?, notiz?}` (mindestens eines)
+**Body:** `{name?, email?, telefon?, firma?, notiz?}` (mindestens eines); `notiz` wird im Stamm als `bemerkung` gespeichert.
 **Antwort:** `{ok: true, id}`
 
 ### DELETE /kontakt/:id
-**Antwort:** `{ok: true, geloescht: id}`
+Aus Referenz- und GoBD-Schutz archiviert dieser Endpunkt seit v1.23.0, statt hart zu löschen. IDs, Dokumente und Belegreferenzen bleiben erhalten.
+**Antwort:** `{ok: true, geloescht: id, archiviert: true, hinweis}` (`geloescht` bleibt zur Abwärtskompatibilität enthalten)
 
 ### GET /kontakte-extraktion?kontoId=
 **Vorschau**: Kandidaten aus Absender-Metadaten aller Mailkonten (DSGVO-stark: keine Mail-Inhalte) — schreibt nichts.

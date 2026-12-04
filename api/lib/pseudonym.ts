@@ -5,7 +5,7 @@
 import { eq } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { getDb } from "../queries/connection";
-import { customers, suppliers, companySettings } from "@db/schema";
+import { kontakte, companySettings } from "@db/schema";
 import { besterTreffer } from "@contracts/fuzzy";
 
 export async function pseudonymAktiv(): Promise<boolean> {
@@ -16,16 +16,16 @@ export async function pseudonymAktiv(): Promise<boolean> {
   return s?.agentPseudonym !== false; // Standard: an
 }
 
-/** Synonym nach Anlage eines Stammdatensatzes vergeben (K-/L- + ID). */
+/** Synonym nach Anlage eines Stammdatensatzes vergeben (K-/L- + historische ID). */
 export async function vergibSynonym(tabelle: "customers" | "suppliers", id: number): Promise<string> {
   const db = getDb();
-  const praefix = tabelle === "customers" ? "K" : "L";
-  const synonym = `${praefix}-${String(id).padStart(4, "0")}`;
-  if (tabelle === "customers") {
-    await db.update(customers).set({ synonym }).where(eq(customers.id, id));
-  } else {
-    await db.update(suppliers).set({ synonym }).where(eq(suppliers.id, id));
-  }
+  const art = tabelle === "customers" ? "kunde" : "lieferant";
+  const kontakt = await db.query.kontakte.findFirst({
+    where: eq(tabelle === "customers" ? kontakte.kundenId : kontakte.lieferantId, id),
+  });
+  if (!kontakt) throw new Error(`${art === "kunde" ? "Kunde" : "Lieferant"} nicht gefunden.`);
+  const synonym = kontakt.synonym ?? `${art === "kunde" ? "K" : "L"}-${String(id).padStart(4, "0")}`;
+  if (!kontakt.synonym) await db.update(kontakte).set({ synonym }).where(eq(kontakte.id, kontakt.id));
   return synonym;
 }
 
@@ -42,11 +42,11 @@ const CACHE_MS = 30_000;
 export async function ladeSynonymKarte(): Promise<SynonymKarte> {
   if (cache && Date.now() - cache.zeit < CACHE_MS) return cache.karte;
   const aktiv = await pseudonymAktiv();
-  const db = getDb();
-  const [k, l] = await Promise.all([
-    db.select({ id: customers.id, name: customers.name, synonym: customers.synonym }).from(customers),
-    db.select({ id: suppliers.id, name: suppliers.name, synonym: suppliers.synonym }).from(suppliers),
-  ]);
+  const rows = await getDb().select().from(kontakte);
+  const k = rows.filter((x) => x.kundenId != null)
+    .map((x) => ({ id: x.kundenId!, name: x.name, synonym: x.synonym }));
+  const l = rows.filter((x) => x.lieferantId != null)
+    .map((x) => ({ id: x.lieferantId!, name: x.name, synonym: x.synonym }));
   const karte: SynonymKarte = {
     aktiv,
     kunden: new Map(k.map((x) => [x.id, x.synonym ?? `K-${String(x.id).padStart(4, "0")}`])),
@@ -75,8 +75,6 @@ export function maskiereGegenstelle(karte: SynonymKarte, name: string): string {
   if (!karte.aktiv) return name;
   const t = besterTreffer(karte.namen, name, (x) => x.name, 80);
   if (t) return t.treffer.synonym || (t.treffer.art === "kunde" ? `K-${String(t.treffer.id).padStart(4, "0")}` : `L-${String(t.treffer.id).padStart(4, "0")}`);
-  // Unbekannt: Anfang kürzen + kurzer Hash, damit verschiedene Gegenstellen
-  // unterscheidbar bleiben (war sonst „ABCDEF…" für alle) — ohne Re-Identifikations-Anker
   const sauber = name.trim().replace(/\s+/g, " ");
   if (sauber.length <= 8) return sauber;
   const hash = createHash("sha256").update(sauber.toLowerCase()).digest("hex").slice(0, 4);

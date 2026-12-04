@@ -6,7 +6,6 @@ import {
   invoiceItems,
   creditNotes,
   creditNoteItems,
-  customers,
   companySettings,
   bankAccounts,
   mailLog,
@@ -20,6 +19,7 @@ import {
   formatInvoiceNumber,
 } from "./queries/invoicing";
 import { heuteBerlin, tageAddieren } from "./lib/datum";
+import { kundeFinden } from "./lib/kontaktstamm";
 
 const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format: JJJJ-MM-TT");
 
@@ -60,7 +60,6 @@ async function ladeRechnungMitDetails(id: number) {
     where: eq(invoices.id, id),
     with: {
       items: true,
-      customer: true,
       bankAccount: true,
       creditNotes: { with: { items: true } },
     },
@@ -68,7 +67,9 @@ async function ladeRechnungMitDetails(id: number) {
   if (rechnung?.items) {
     rechnung.items.sort((a, b) => a.position - b.position);
   }
-  return rechnung;
+  if (!rechnung) return undefined;
+  const customer = await kundeFinden(rechnung.customerId);
+  return { ...rechnung, customer: customer ?? null };
 }
 
 export const invoiceRouter = createRouter({
@@ -104,9 +105,7 @@ export const invoiceRouter = createRouter({
     .input(z.object({ customerId: z.number() }))
     .mutation(async ({ input }) => {
       const db = getDb();
-      const kunde = await db.query.customers.findFirst({
-        where: eq(customers.id, input.customerId),
-      });
+      const kunde = await kundeFinden(input.customerId);
       if (!kunde) throw new Error("Kunde nicht gefunden.");
 
       const settings = await db.query.companySettings.findFirst({

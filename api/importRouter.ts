@@ -2,8 +2,9 @@ import { z } from "zod";
 import Papa from "papaparse";
 import { authedQuery, createRouter } from "./middleware";
 import { getDb } from "./queries/connection";
-import { customers, products } from "@db/schema";
-import { eq, and } from "drizzle-orm";
+import { products } from "@db/schema";
+import { eq } from "drizzle-orm";
+import { kundeSpeichern, listeKunden } from "./lib/kontaktstamm";
 
 // ── CSV-Basis: BOM entfernen, Delimiter auto-erkennen, Quotes/Multiline ────
 function parseCsv(csvText: string): Record<string, string>[] {
@@ -181,7 +182,6 @@ export const importRouter = createRouter({
   }),
 
   importKunden: authedQuery.input(csvInput).mutation(async ({ input }) => {
-    const db = getDb();
     const zeilen = parseKundenZeilen(parseCsv(input.csvText));
     let importiert = 0;
     let uebersprungen = 0;
@@ -192,15 +192,14 @@ export const importRouter = createRouter({
         uebersprungen++;
         continue;
       }
-      const dup = await db.query.customers.findFirst({
-        where: and(eq(customers.name, z.name), eq(customers.plz, z.plz)),
-      });
+      const dup = (await listeKunden(undefined, true))
+        .find((k) => k.name === z.name && k.plz === z.plz);
       if (dup) {
         uebersprungen++;
         fehler.push(`„${z.name}“ existiert bereits — übersprungen`);
         continue;
       }
-      await db.insert(customers).values({
+      await kundeSpeichern({
         name: z.name,
         strasse: z.strasse,
         plz: z.plz,

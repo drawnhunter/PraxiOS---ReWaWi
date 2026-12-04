@@ -4,9 +4,8 @@ import {
   invoiceItems,
   creditNotes,
   creditNoteItems,
-  customers,
+  kontakte,
   bankAccounts,
-  suppliers,
   purchaseOrders,
   purchaseOrderItems,
   deliveryNotes,
@@ -19,9 +18,9 @@ import {
 } from "./schema";
 
 export const invoicesRelations = relations(invoices, ({ one, many }) => ({
-  customer: one(customers, {
+  customer: one(kontakte, {
     fields: [invoices.customerId],
-    references: [customers.id],
+    references: [kontakte.kundenId],
   }),
   bankAccount: one(bankAccounts, {
     fields: [invoices.bankAccountId],
@@ -55,14 +54,17 @@ export const creditNoteItemsRelations = relations(creditNoteItems, ({ one }) => 
   }),
 }));
 
-export const suppliersRelations = relations(suppliers, ({ many }) => ({
+export const kontakteRelations = relations(kontakte, ({ many }) => ({
   purchaseOrders: many(purchaseOrders),
+  invoices: many(invoices),
+  deliveryNotes: many(deliveryNotes),
+  offers: many(offers),
 }));
 
 export const purchaseOrdersRelations = relations(purchaseOrders, ({ one, many }) => ({
-  supplier: one(suppliers, {
+  supplier: one(kontakte, {
     fields: [purchaseOrders.supplierId],
-    references: [suppliers.id],
+    references: [kontakte.lieferantId],
   }),
   items: many(purchaseOrderItems),
 }));
@@ -78,9 +80,9 @@ export const purchaseOrderItemsRelations = relations(
 );
 
 export const deliveryNotesRelations = relations(deliveryNotes, ({ one, many }) => ({
-  customer: one(customers, {
+  customer: one(kontakte, {
     fields: [deliveryNotes.customerId],
-    references: [customers.id],
+    references: [kontakte.kundenId],
   }),
   invoice: one(invoices, {
     fields: [deliveryNotes.invoiceId],
@@ -107,9 +109,9 @@ export const remindersRelations = relations(reminders, ({ one }) => ({
 }));
 
 export const offersRelations = relations(offers, ({ one, many }) => ({
-  customer: one(customers, {
+  customer: one(kontakte, {
     fields: [offers.customerId],
-    references: [customers.id],
+    references: [kontakte.kundenId],
   }),
   items: many(offerItems),
 }));

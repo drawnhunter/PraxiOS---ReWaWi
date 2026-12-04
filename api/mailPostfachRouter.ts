@@ -471,10 +471,9 @@ export const mailPostfachRouter = createRouter({
       // v1.22.7: Vorschläge aus ALLEM (Kartei, Kunden, Lieferanten, Mail-Historie),
       // dedupliziert nach E-Mail und sortiert nach Mail-Häufigkeit + Name.
       const { mailEntwuerfe } = await import("@db/schema");
-      const [kartei, kunden, lieferanten, mails, entwuerfe] = await Promise.all([
+      // Der Stamm enthält Kartei, Kunden und Lieferanten bereits gemeinsam.
+      const [kartei, mails, entwuerfe] = await Promise.all([
         db.query.kontakte.findMany(),
-        db.query.customers.findMany(),
-        db.query.suppliers.findMany(),
         db.select({ name: mailMails.absenderName, email: mailMails.absenderAdresse }).from(mailMails),
         db.select({ empfaenger: mailEntwuerfe.empfaenger }).from(mailEntwuerfe),
       ]);
@@ -492,9 +491,11 @@ export const mailPostfachRouter = createRouter({
 
       type Vorschlag = { name: string; email: string; quelle: string };
       const alle: Vorschlag[] = [
-        ...kartei.map((k) => ({ name: k.name, email: k.email, quelle: "kartei" })),
-        ...kunden.filter((k) => k.email).map((k) => ({ name: k.name, email: k.email!, quelle: "kunde" })),
-        ...lieferanten.filter((l) => l.email).map((l) => ({ name: l.name, email: l.email!, quelle: "lieferant" })),
+        ...kartei.filter((k) => k.email).map((k) => ({
+          name: k.name,
+          email: k.email!,
+          quelle: k.typ === "kontakt" ? "kartei" : k.typ,
+        })),
         ...mails.filter((m) => m.email).map((m) => ({ name: m.name ?? m.email!, email: m.email!, quelle: "mail" })),
       ];
       const beste = new Map<string, Vorschlag>();

@@ -1,7 +1,7 @@
 // ICS-Feed „Zahlungsziele“: baut den Kalender (VEVENTs) fuer das ICS-Abo.
 import { and, isNotNull, isNull, eq } from "drizzle-orm";
 import { getDb } from "../queries/connection";
-import { incomingInvoices, postEingang, suppliers } from "@db/schema";
+import { incomingInvoices, postEingang, kontakte } from "@db/schema";
 
 function icsDatum(iso: string): string {
   return iso.replaceAll("-", "");
@@ -60,11 +60,11 @@ export async function baueZahlungszieleIcs(): Promise<string> {
       stichwort: postEingang.stichwort,
       wiedervorlageAm: postEingang.wiedervorlageAm,
       status: postEingang.status,
-      lieferantName: suppliers.name,
+      lieferantName: kontakte.name,
       absenderFreitext: postEingang.absenderFreitext,
     })
     .from(postEingang)
-    .leftJoin(suppliers, eq(postEingang.absenderLieferantId, suppliers.id))
+    .leftJoin(kontakte, eq(postEingang.absenderLieferantId, kontakte.lieferantId))
     .where(and(isNotNull(postEingang.wiedervorlageAm), eq(postEingang.status, "neu")));
 
   for (const p of posts) {

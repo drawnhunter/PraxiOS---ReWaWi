@@ -5,7 +5,8 @@
 import { z } from "zod";
 import { authedQuery, createRouter } from "./middleware";
 import { getDb } from "./queries/connection";
-import { invoiceSeries, invoices, invoiceItems, customers, companySettings, bankAccounts } from "@db/schema";
+import { invoiceSeries, invoices, invoiceItems, companySettings, bankAccounts } from "@db/schema";
+import { kundeFinden, listeKunden } from "./lib/kontaktstamm";
 import { eq, desc } from "drizzle-orm";
 import { computeTotals, centToDecimal } from "@contracts/invoicing";
 import { heuteBerlin } from "./lib/datum";
@@ -30,7 +31,7 @@ export const seriesRouter = createRouter({
     const db = getDb();
     const [reihen, kundenListe] = await Promise.all([
       db.select().from(invoiceSeries).orderBy(desc(invoiceSeries.createdAt)),
-      db.select().from(customers),
+      listeKunden(undefined, true),
     ]);
     const kMap = new Map(kundenListe.map((k) => [k.id, k.name]));
     const heute = heuteBerlin();
@@ -110,9 +111,7 @@ export const seriesRouter = createRouter({
         where: eq(invoiceSeries.id, input.id),
       });
       if (!s) throw new Error("Serie nicht gefunden.");
-      const kunde = await db.query.customers.findFirst({
-        where: eq(customers.id, s.customerId),
-      });
+      const kunde = await kundeFinden(s.customerId);
       if (!kunde) throw new Error("Kunde der Serie existiert nicht mehr.");
       const settings = await db.query.companySettings.findFirst({
         where: eq(companySettings.id, 1),

@@ -5,7 +5,7 @@
 import { z } from "zod";
 import { authedQuery, createRouter } from "./middleware";
 import { getDb } from "./queries/connection";
-import { products, lagerBewegungen, konditionen, suppliers } from "@db/schema";
+import { products, lagerBewegungen, konditionen, kontakte } from "@db/schema";
 import { eq, desc, sql } from "drizzle-orm";
 
 function normalisiereName(name: string): string {
@@ -133,10 +133,10 @@ export const lagerRouter = createRouter({
         productId: konditionen.productId,
         partnerId: konditionen.partnerId,
         preis: konditionen.preisNetto,
-        lieferant: suppliers.name,
+        lieferant: kontakte.name,
       })
       .from(konditionen)
-      .innerJoin(suppliers, eq(konditionen.partnerId, suppliers.id))
+      .innerJoin(kontakte, eq(konditionen.partnerId, kontakte.lieferantId))
       .where(eq(konditionen.typ, "lieferant"));
 
     const kondiMap = new Map<number, { preis: string; lieferant: string }[]>();

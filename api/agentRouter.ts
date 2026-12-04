@@ -10,8 +10,13 @@ import { eq, desc } from "drizzle-orm";
 import { getDb } from "./queries/connection";
 import {
   agentTokens, agentAufgaben, agentLog, companySettings,
-  customers, invoices, invoiceItems, reminders, bankImporte,
+  invoices, invoiceItems, reminders, bankImporte,
 } from "@db/schema";
+import {
+  kundeFinden, kundeSpeichern, listeKunden,
+  kontaktAktualisieren, kontaktAnlegen,
+  type KontaktEingabe,
+} from "./lib/kontaktstamm";
 import { APP_VERSION } from "./lib/version";
 import { heuteBerlin, tageAddieren } from "./lib/datum";
 import { computeTotals, centToDecimal } from "./queries/invoicing";
@@ -173,7 +178,7 @@ app.get("/kunden-ohne-rechnung", async (c) => {
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
   const karte = await ladeSynonymKarte();
   const [alle, finale] = await Promise.all([
-    db.select().from(customers),
+    listeKunden(undefined, true),
     db.select().from(invoices).where(eq(invoices.status, "finalisiert")),
   ]);
   const letzteJeKunde = new Map<number, string>();
@@ -367,7 +372,7 @@ app.get("/zahlungsabgleich", async (c) => {
 
 // ── Kunden & Katalog & Einzelbeleg ─────────────────────────────────────────
 app.get("/kunden", async (c) => {
-  const rows = await getDb().select().from(customers);
+  const rows = await listeKunden(undefined, true);
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
   const karte = await ladeSynonymKarte();
   return c.json({
@@ -387,9 +392,8 @@ app.get("/kunden", async (c) => {
 /** E-Mail → Kunde (Zuordnung Mail↔Kunde, ohne Klartext rauszugeben). */
 app.get("/kunde/nach-email/:email", async (c) => {
   const email = decodeURIComponent(c.req.param("email")).toLowerCase().trim();
-  const { like } = await import("drizzle-orm");
-  const rows = await getDb().select().from(customers).where(like(customers.email, email));
-  const treffer = rows[0] ?? null;
+  const rows = await listeKunden(undefined, true);
+  const treffer = rows.find((k) => k.email?.toLowerCase() === email) ?? null;
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
   const karte = await ladeSynonymKarte();
   if (!treffer) return c.json({ ok: false, fehler: "Kein Kunde mit dieser E-Mail." }, 404);
@@ -400,7 +404,7 @@ app.get("/kunde/nach-email/:email", async (c) => {
 app.get("/kunde/nach-name/:name", async (c) => {
   const name = decodeURIComponent(c.req.param("name")).trim();
   if (name.length < 2) return c.json({ ok: false, fehler: "name zu kurz." }, 400);
-  const rows = await getDb().select().from(customers);
+  const rows = await listeKunden(undefined, true);
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
   const { fuzzyScore } = await import("@contracts/fuzzy");
   const karte = await ladeSynonymKarte();
@@ -700,23 +704,17 @@ app.post("/kunde", async (c) => {
   const body = await bodyLesen(c);
   const name = String(body.name ?? "").trim();
   if (!name) return c.json({ fehler: "name fehlt." }, 400);
-  const db = getDb();
-  const [{ id }] = await db
-    .insert(customers)
-    .values({
-      name,
-      zusatz: body.zusatz ? String(body.zusatz) : null,
-      strasse: String(body.strasse ?? "—"),
-      plz: String(body.plz ?? "—"),
-      ort: String(body.ort ?? "—"),
-      land: body.land ? String(body.land) : "Deutschland",
-      email: body.email ? String(body.email) : null,
-    })
-    .$returningId();
-  const { vergibSynonym } = await import("./lib/pseudonym");
-  const synonym = await vergibSynonym("customers", id);
-  await audit("kunde_angelegt", { id, name, synonym });
-  return c.json({ ok: true, id, name, synonym });
+  const kunde = await kundeSpeichern({
+    name,
+    zusatz: body.zusatz ? String(body.zusatz) : null,
+    strasse: String(body.strasse ?? "—"),
+    plz: String(body.plz ?? "—"),
+    ort: String(body.ort ?? "—"),
+    land: body.land ? String(body.land) : "Deutschland",
+    email: body.email ? String(body.email) : null,
+  });
+  await audit("kunde_angelegt", { id: kunde.id, kontaktId: kunde.kontaktId, name, synonym: kunde.synonym });
+  return c.json({ ok: true, id: kunde.id, kontaktId: kunde.kontaktId, name, synonym: kunde.synonym });
 });
 
 app.post("/rechnung-entwurf", async (c) => {
@@ -744,12 +742,12 @@ app.post("/rechnung-entwurf", async (c) => {
   }
 
   // Kunde: per ID, per ID im Feld kundenId, oder per Namen (Fuzzy)
-  let kunde: typeof customers.$inferSelect | undefined;
+  let kunde: Awaited<ReturnType<typeof kundeFinden>>;
   const idKandidat = body.kundenId ?? body.id;
   if (idKandidat) {
-    kunde = await db.query.customers.findFirst({ where: eq(customers.id, Number(idKandidat)) });
+    kunde = await kundeFinden(Number(idKandidat));
   } else if (body.kunde) {
-    const alle = await db.select().from(customers);
+    const alle = await listeKunden(undefined, true);
     const t = besterTreffer(alle, String(body.kunde), (k) => k.name);
     kunde = t?.treffer;
   }
@@ -849,7 +847,7 @@ app.post("/rechnung/:id/versenden", async (c) => {
   if (!r) return c.json({ fehler: "Rechnung nicht gefunden." }, 404);
   if (r.status === "entwurf") return c.json({ fehler: "Rechnung ist noch Entwurf — erst finalisieren (bewusst nur per Hand oder späterer Freigabe-Stufe)." }, 409);
 
-  const kundeRow = await db.query.customers.findFirst({ where: eq(customers.id, r.customerId) });
+  const kundeRow = await kundeFinden(r.customerId);
   const empfaenger = String(body.empfaenger ?? kundeRow?.email ?? "").trim();
   if (!empfaenger) return c.json({ fehler: "Keine Empfänger-Adresse (empfaenger angeben oder beim Kunden hinterlegen)." }, 400);
   const erlaubnis = await versandErlaubt(c, [empfaenger]);
@@ -1684,7 +1682,7 @@ app.get("/gutschriften", async (c) => {
     .leftJoin(invoices, eq(creditNotes.invoiceId, invoices.id))
     .orderBy(desc(creditNotes.datum), desc(creditNotes.id))
     .limit(200);
-  const kunden = await getDb().query.customers.findMany();
+  const kunden = await listeKunden(undefined, true);
   return c.json({
     anzahl: rows.length,
     gutschriften: rows.map((x) => ({
@@ -1765,7 +1763,7 @@ app.post("/rechnung/:id/stornieren", async (c) => {
 // ── Kunde lesen/aktualisieren ───────────────────────────────────────────────
 app.get("/kunde/:id", async (c) => {
   const id = Number(c.req.param("id"));
-  const k = await getDb().query.customers.findFirst({ where: eq(customers.id, id) });
+  const k = await kundeFinden(id);
   if (!k) return c.json({ ok: false, fehler: "Kunde nicht gefunden." }, 404);
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
   const karte = await ladeSynonymKarte();
@@ -1781,15 +1779,16 @@ app.get("/kunde/:id", async (c) => {
 app.put("/kunde/:id", async (c) => {
   const id = Number(c.req.param("id"));
   const body = await bodyLesen(c);
-  const db = getDb();
-  const k = await db.query.customers.findFirst({ where: eq(customers.id, id) });
+  const k = await kundeFinden(id);
   if (!k) return c.json({ ok: false, fehler: "Kunde nicht gefunden." }, 404);
-  const patch: Record<string, unknown> = {};
-  for (const feld of ["name", "zusatz", "strasse", "plz", "ort", "land", "email", "kundennummer", "zahlungszielTage", "notizen"] as const) {
-    if (body[feld] !== undefined) patch[feld] = body[feld] === null ? null : body[feld];
+  const patch: KontaktEingabe = {};
+  for (const feld of ["name", "zusatz", "strasse", "plz", "ort", "land", "email", "zahlungszielTage", "notizen", "debitornummer"] as const) {
+    if (body[feld] !== undefined) Object.assign(patch, { [feld]: body[feld] });
   }
+  // Bisheriger API-Alias: kundennummer entspricht der Debitornummer.
+  if (body.kundennummer !== undefined) patch.debitornummer = body.kundennummer === null ? null : Number(body.kundennummer);
   if (Object.keys(patch).length === 0) return c.json({ ok: false, fehler: "Nichts zu ändern." }, 400);
-  await db.update(customers).set(patch).where(eq(customers.id, id));
+  await kundeSpeichern(patch, id);
   await audit("kunde_geaendert", { id, felder: Object.keys(patch) });
   return c.json({ ok: true, id });
 });
@@ -2498,8 +2497,11 @@ app.get("/kontakte", async (c) => {
   return c.json({
     anzahl: rows.length,
     kontakte: rows.map((k) => ({
-      id: k.id, name: k.name, email: k.email, telefon: k.telefon,
-      firma: k.firma, notiz: k.notiz, quelle: k.quelle, erstelltVon: k.erstelltVon,
+      id: k.id, typ: k.typ, kundenId: k.kundenId, lieferantId: k.lieferantId,
+      name: k.name, vorname: k.vorname, email: k.email, telefon: k.telefon,
+      firma: k.firma, strasse: k.strasse, hausnummer: k.hausnummer, plz: k.plz,
+      ort: k.ort, land: k.land, notiz: k.bemerkung ?? k.notiz, archiviert: k.archiviert,
+      quelle: k.quelle, erstelltVon: k.erstelltVon,
     })),
   });
 });
@@ -2511,49 +2513,55 @@ app.post("/kontakt", async (c) => {
   if (!name || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
     return c.json({ ok: false, fehler: "name + gültige email nötig." }, 400);
   }
-  const { kontakte } = await import("@db/schema");
-  const db = getDb();
-  const vorhanden = await db.query.kontakte.findFirst({ where: eq(kontakte.email, email) });
-  if (vorhanden) return c.json({ ok: false, fehler: `Kontakt existiert bereits (#${vorhanden.id}).` }, 409);
-  const [{ id }] = await db
-    .insert(kontakte)
-    .values({
+  try {
+    const k = await kontaktAnlegen({
       name,
       email,
       telefon: body.telefon ? String(body.telefon) : null,
       firma: body.firma ? String(body.firma) : null,
-      notiz: body.notiz ? String(body.notiz) : null,
-      quelle: "manuell",
+      bemerkung: body.notiz ? String(body.notiz) : null,
       erstelltVon: "agent",
-    })
-    .$returningId();
-  await audit("kontakt_angelegt", { id, email });
-  return c.json({ ok: true, id, name, email });
+    });
+    await audit("kontakt_angelegt", { id: k.id, email });
+    return c.json({ ok: true, id: k.id, name, email });
+  } catch (e) {
+    return c.json({ ok: false, fehler: e instanceof Error ? e.message : String(e) }, 409);
+  }
 });
 
 app.put("/kontakt/:id", async (c) => {
   const id = Number(c.req.param("id"));
   const body = await bodyLesen(c);
-  const { kontakte } = await import("@db/schema");
-  const db = getDb();
-  const k = await db.query.kontakte.findFirst({ where: eq(kontakte.id, id) });
-  if (!k) return c.json({ ok: false, fehler: "Kontakt nicht gefunden." }, 404);
-  const patch: Record<string, unknown> = {};
+  const patch: KontaktEingabe = {};
   for (const feld of ["name", "email", "telefon", "firma", "notiz"] as const) {
-    if (body[feld] !== undefined) patch[feld] = feld === "email" ? String(body[feld]).toLowerCase() : body[feld];
+    if (body[feld] === undefined) continue;
+    if (feld === "notiz") patch.bemerkung = body[feld] === null ? null : String(body[feld]);
+    else Object.assign(patch, { [feld]: body[feld] });
+  }
+  if (patch.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(patch.email))) {
+    return c.json({ ok: false, fehler: "email ist ungültig." }, 400);
   }
   if (Object.keys(patch).length === 0) return c.json({ ok: false, fehler: "Nichts zu ändern." }, 400);
-  await db.update(kontakte).set(patch).where(eq(kontakte.id, id));
+  try {
+    await kontaktAktualisieren(id, patch);
+  } catch (e) {
+    const fehler = e instanceof Error ? e.message : String(e);
+    return c.json({ ok: false, fehler }, fehler.includes("nicht gefunden") ? 404 : 409);
+  }
   await audit("kontakt_geaendert", { id, felder: Object.keys(patch) });
   return c.json({ ok: true, id });
 });
 
 app.delete("/kontakt/:id", async (c) => {
   const id = Number(c.req.param("id"));
-  const { kontakte } = await import("@db/schema");
-  await getDb().delete(kontakte).where(eq(kontakte.id, id));
-  await audit("kontakt_geloescht", { id });
-  return c.json({ ok: true, geloescht: id });
+  try {
+    await kontaktAktualisieren(id, { archiviert: true });
+  } catch (e) {
+    const fehler = e instanceof Error ? e.message : String(e);
+    return c.json({ ok: false, fehler }, fehler.includes("nicht gefunden") ? 404 : 409);
+  }
+  await audit("kontakt_archiviert", { id });
+  return c.json({ ok: true, geloescht: id, archiviert: true, hinweis: "Stammkontakt archiviert; IDs und Belegreferenzen bleiben erhalten." });
 });
 
 /** Extraktion Vorschau: Kandidaten aus Absender-Metadaten (nichts wird geschrieben). */
@@ -2735,14 +2743,14 @@ app.get("/zahlungsziele", async (c) => {
 });
 
 app.get("/posteingang", async (c) => {
-  const { postEingang, suppliers } = await import("@db/schema");
+  const { postEingang, kontakte } = await import("@db/schema");
   const { desc } = await import("drizzle-orm");
   const status = c.req.query("status"); // neu / gebucht / abgelegt
   const db = getDb();
   const rows = await db
-    .select({ p: postEingang, lieferantName: suppliers.name })
+    .select({ p: postEingang, lieferantName: kontakte.name })
     .from(postEingang)
-    .leftJoin(suppliers, eq(postEingang.absenderLieferantId, suppliers.id))
+    .leftJoin(kontakte, eq(postEingang.absenderLieferantId, kontakte.lieferantId))
     .where(status ? eq(postEingang.status, status as "neu" | "gebucht" | "abgelegt") : undefined)
     .orderBy(desc(postEingang.createdAt))
     .limit(100);
@@ -2819,9 +2827,9 @@ app.get("/beleg/:id/text", async (c) => {
 app.post("/kunde/:id/akte/dokument", async (c) => {
   const id = Number(c.req.param("id"));
   const body = await bodyLesen(c);
-  const { kundeDokumente, customers } = await import("@db/schema");
+  const { kundeDokumente } = await import("@db/schema");
   const db = getDb();
-  const kunde = await db.query.customers.findFirst({ where: eq(customers.id, id) });
+  const kunde = await kundeFinden(id);
   if (!kunde) return c.json({ ok: false, fehler: "Kunde nicht gefunden." }, 404);
   const dateiname = String(body.dateiname ?? "").trim();
   const base64 = String(body.base64 ?? "").trim();
@@ -2846,9 +2854,9 @@ app.post("/kunde/:id/akte/dokument", async (c) => {
 /** Dokumente einer Kundenakte auflisten (#250). */
 app.get("/kunde/:id/akte/dokumente", async (c) => {
   const id = Number(c.req.param("id"));
-  const { kundeDokumente, customers } = await import("@db/schema");
+  const { kundeDokumente } = await import("@db/schema");
   const db = getDb();
-  const kunde = await db.query.customers.findFirst({ where: eq(customers.id, id) });
+  const kunde = await kundeFinden(id);
   if (!kunde) return c.json({ ok: false, fehler: "Kunde nicht gefunden." }, 404);
   const rows = await db.select().from(kundeDokumente).where(eq(kundeDokumente.customerId, id));
   return c.json({
@@ -3191,8 +3199,7 @@ app.get("/berichte/:id", async (c) => {
     const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
     const karte = await ladeSynonymKarte();
     if (karte.aktiv && ["debitoren", "zahlungsverhalten", "umsatz-kunden", "zm"].includes(id)) {
-      const { customers } = await import("@db/schema");
-      const kunden = await getDb().select().from(customers);
+      const kunden = await listeKunden(undefined, true);
       bericht.zeilen = bericht.zeilen.map((z) => ({
         ...z,
         zellen: z.zellen.map((v) => {

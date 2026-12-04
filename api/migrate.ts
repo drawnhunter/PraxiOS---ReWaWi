@@ -152,6 +152,25 @@ export const NEUE_SPALTEN: { tabelle: string; spalte: string; ddl: string }[] = 
   // ── v1.22.4: Sicherheits-Runde ──
   { tabelle: "mail_mails", spalte: "ablage_fehler", ddl: "ALTER TABLE mail_mails ADD COLUMN ablage_fehler TEXT NULL AFTER uebersetzung_am" },
   { tabelle: "company_settings", spalte: "beleg_blockliste", ddl: "ALTER TABLE company_settings ADD COLUMN beleg_blockliste TEXT NULL AFTER libretranslate_url" },
+  // ── v1.23.0: gemeinsamer Kontaktstamm ──
+  { tabelle: "kontakte", spalte: "typ", ddl: "ALTER TABLE kontakte ADD COLUMN typ ENUM('kontakt','kunde','lieferant','beides') NOT NULL DEFAULT 'kontakt' AFTER id" },
+  { tabelle: "kontakte", spalte: "kunden_id", ddl: "ALTER TABLE kontakte ADD COLUMN kunden_id BIGINT UNSIGNED NULL AFTER typ, ADD UNIQUE INDEX kontakte_kunde_uniq (kunden_id)" },
+  { tabelle: "kontakte", spalte: "lieferant_id", ddl: "ALTER TABLE kontakte ADD COLUMN lieferant_id BIGINT UNSIGNED NULL AFTER kunden_id, ADD UNIQUE INDEX kontakte_lieferant_uniq (lieferant_id)" },
+  { tabelle: "kontakte", spalte: "zusatz", ddl: "ALTER TABLE kontakte ADD COLUMN zusatz VARCHAR(255) NULL AFTER name" },
+  { tabelle: "kontakte", spalte: "vorname", ddl: "ALTER TABLE kontakte ADD COLUMN vorname VARCHAR(255) NULL AFTER zusatz" },
+  { tabelle: "kontakte", spalte: "strasse", ddl: "ALTER TABLE kontakte ADD COLUMN strasse VARCHAR(255) NULL AFTER firma" },
+  { tabelle: "kontakte", spalte: "hausnummer", ddl: "ALTER TABLE kontakte ADD COLUMN hausnummer VARCHAR(30) NULL AFTER strasse" },
+  { tabelle: "kontakte", spalte: "plz", ddl: "ALTER TABLE kontakte ADD COLUMN plz VARCHAR(20) NULL AFTER hausnummer" },
+  { tabelle: "kontakte", spalte: "ort", ddl: "ALTER TABLE kontakte ADD COLUMN ort VARCHAR(100) NULL AFTER plz" },
+  { tabelle: "kontakte", spalte: "land", ddl: "ALTER TABLE kontakte ADD COLUMN land VARCHAR(100) NOT NULL DEFAULT 'Deutschland' AFTER ort" },
+  { tabelle: "kontakte", spalte: "ust_id_nr", ddl: "ALTER TABLE kontakte ADD COLUMN ust_id_nr VARCHAR(50) NULL AFTER land" },
+  { tabelle: "kontakte", spalte: "zahlungsziel_tage", ddl: "ALTER TABLE kontakte ADD COLUMN zahlungsziel_tage INT NULL AFTER ust_id_nr" },
+  { tabelle: "kontakte", spalte: "kategorie_id", ddl: "ALTER TABLE kontakte ADD COLUMN kategorie_id BIGINT UNSIGNED NULL AFTER zahlungsziel_tage" },
+  { tabelle: "kontakte", spalte: "debitornummer", ddl: "ALTER TABLE kontakte ADD COLUMN debitornummer INT NULL AFTER kategorie_id" },
+  { tabelle: "kontakte", spalte: "kreditornummer", ddl: "ALTER TABLE kontakte ADD COLUMN kreditornummer INT NULL AFTER debitornummer" },
+  { tabelle: "kontakte", spalte: "synonym", ddl: "ALTER TABLE kontakte ADD COLUMN synonym VARCHAR(12) NULL AFTER kreditornummer" },
+  { tabelle: "kontakte", spalte: "bemerkung", ddl: "ALTER TABLE kontakte ADD COLUMN bemerkung TEXT NULL AFTER notiz" },
+  { tabelle: "kontakte", spalte: "archiviert", ddl: "ALTER TABLE kontakte ADD COLUMN archiviert TINYINT(1) NOT NULL DEFAULT 0 AFTER bemerkung" },
 ];
 
 // WICHTIG: Tabellen ohne Fremdschluessel-Abhaengigkeiten zuerst.
@@ -170,7 +189,7 @@ const NEUE_TABELLEN: { tabelle: string; ddl: string }[] = [
       bemerkung TEXT NULL,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       INDEX kunde_dokumente_kunde (customer_id),
-      CONSTRAINT fk_kunde_dokumente_kunde FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE CASCADE
+      CONSTRAINT fk_kunde_dokumente_stamm FOREIGN KEY (customer_id) REFERENCES kontakte (kunden_id) ON DELETE CASCADE
     )`,
   },
   {
@@ -218,7 +237,7 @@ const NEUE_TABELLEN: { tabelle: string; ddl: string }[] = [
       aktiv TINYINT(1) NOT NULL DEFAULT 1,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       INDEX invoice_series_customer (customer_id),
-      CONSTRAINT invoice_series_customer_fk FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE CASCADE
+      CONSTRAINT invoice_series_stamm_fk FOREIGN KEY (customer_id) REFERENCES kontakte(kunden_id) ON DELETE CASCADE
     )`,
   },
   {
@@ -345,16 +364,56 @@ const NEUE_TABELLEN: { tabelle: string; ddl: string }[] = [
     tabelle: "kontakte",
     ddl: `CREATE TABLE IF NOT EXISTS kontakte (
       id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      typ ENUM('kontakt','kunde','lieferant','beides') NOT NULL DEFAULT 'kontakt',
+      kunden_id BIGINT UNSIGNED NULL,
+      lieferant_id BIGINT UNSIGNED NULL,
       name VARCHAR(255) NOT NULL,
-      email VARCHAR(320) NOT NULL,
+      zusatz VARCHAR(255) NULL,
+      vorname VARCHAR(255) NULL,
+      email VARCHAR(320) NULL,
       telefon VARCHAR(60) NULL,
       firma VARCHAR(255) NULL,
+      strasse VARCHAR(255) NULL,
+      hausnummer VARCHAR(30) NULL,
+      plz VARCHAR(20) NULL,
+      ort VARCHAR(100) NULL,
+      land VARCHAR(100) NOT NULL DEFAULT 'Deutschland',
+      ust_id_nr VARCHAR(50) NULL,
+      zahlungsziel_tage INT NULL,
+      kategorie_id BIGINT UNSIGNED NULL,
+      debitornummer INT NULL,
+      kreditornummer INT NULL,
+      synonym VARCHAR(12) NULL,
       notiz TEXT NULL,
+      bemerkung TEXT NULL,
+      archiviert TINYINT(1) NOT NULL DEFAULT 0,
       quelle VARCHAR(40) NOT NULL DEFAULT 'manuell',
       erstellt_von VARCHAR(40) NOT NULL DEFAULT 'mensch',
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-      UNIQUE KEY kontakte_email_uniq (email)
+      INDEX kontakte_email_idx (email),
+      INDEX kontakte_name_plz_idx (name, plz),
+      UNIQUE KEY kontakte_kunde_uniq (kunden_id),
+      UNIQUE KEY kontakte_lieferant_uniq (lieferant_id)
+    )`,
+  },
+  {
+    tabelle: "kontakt_adressen",
+    ddl: `CREATE TABLE IF NOT EXISTS kontakt_adressen (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      kontakt_id BIGINT UNSIGNED NOT NULL,
+      bezeichnung VARCHAR(100) NOT NULL DEFAULT 'Weitere Adresse',
+      name VARCHAR(255) NULL,
+      zusatz VARCHAR(255) NULL,
+      strasse VARCHAR(255) NOT NULL,
+      hausnummer VARCHAR(30) NULL,
+      plz VARCHAR(20) NOT NULL,
+      ort VARCHAR(100) NOT NULL,
+      land VARCHAR(100) NOT NULL DEFAULT 'Deutschland',
+      bemerkung TEXT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      INDEX kontakt_adressen_kontakt_idx (kontakt_id),
+      CONSTRAINT fk_kontakt_adressen_kontakt FOREIGN KEY (kontakt_id) REFERENCES kontakte(id) ON DELETE CASCADE
     )`,
   },
   {
@@ -484,7 +543,7 @@ const NEUE_TABELLEN: { tabelle: string; ddl: string }[] = [
       INDEX zeiteintraege_rechnung (invoice_id),
       INDEX zeiteintraege_von (von),
       CONSTRAINT zeiteintraege_mitarbeiter_fk FOREIGN KEY (mitarbeiter_id) REFERENCES mitarbeiter(id) ON DELETE CASCADE,
-      CONSTRAINT zeiteintraege_kunde_fk FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL,
+      CONSTRAINT zeiteintraege_stamm_fk FOREIGN KEY (customer_id) REFERENCES kontakte(kunden_id) ON DELETE SET NULL,
       CONSTRAINT zeiteintraege_rechnung_fk FOREIGN KEY (invoice_id) REFERENCES invoices(id) ON DELETE SET NULL
     )`,
   },
@@ -517,7 +576,7 @@ const NEUE_TABELLEN: { tabelle: string; ddl: string }[] = [
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
       INDEX post_eingang_lieferant (absender_lieferant_id),
-      CONSTRAINT post_eingang_lieferant_fk FOREIGN KEY (absender_lieferant_id) REFERENCES suppliers(id) ON DELETE SET NULL,
+      CONSTRAINT post_eingang_stamm_fk FOREIGN KEY (absender_lieferant_id) REFERENCES kontakte(lieferant_id) ON DELETE SET NULL,
       INDEX post_eingang_kategorie (kategorie_id),
       CONSTRAINT post_eingang_kategorie_fk FOREIGN KEY (kategorie_id) REFERENCES kategorien(id) ON DELETE SET NULL,
       INDEX post_eingang_eingang (incoming_invoice_id),
@@ -724,6 +783,20 @@ const SCHEMA_UPDATES: { name: string; check: (db: string) => string; ddl: string
       `SELECT COLUMN_TYPE AS v FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='${db}' AND TABLE_NAME='offers' AND COLUMN_NAME='status' AND COLUMN_TYPE NOT LIKE '%finalisiert%'`,
     ddl: "ALTER TABLE offers MODIFY status ENUM('entwurf','offen','bestaetigt','abgelehnt','umgewandelt','storniert') NOT NULL DEFAULT 'entwurf'",
   },
+  {
+    // v1.23.0: Auch Kunden/Lieferanten ohne E-Mail in derselben Kartei führen.
+    name: "kontakte.email nullable",
+    check: (db) =>
+      `SELECT 1 AS v FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='${db}' AND TABLE_NAME='kontakte' AND COLUMN_NAME='email' AND IS_NULLABLE='NO')`,
+    ddl: "ALTER TABLE kontakte MODIFY email VARCHAR(320) NULL",
+  },
+  {
+    // Historische Dubletten mit gleicher E-Mail behalten getrennte Rollen-IDs.
+    name: "kontakte altes E-Mail-Unique entfernen",
+    check: (db) =>
+      `SELECT 1 AS v FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA='${db}' AND TABLE_NAME='kontakte' AND INDEX_NAME='kontakte_email_uniq')`,
+    ddl: "ALTER TABLE kontakte DROP INDEX kontakte_email_uniq",
+  },
 ];
 
 const NEUE_INDIZES: { tabelle: string; index: string; ddl: string }[] = [
@@ -731,7 +804,18 @@ const NEUE_INDIZES: { tabelle: string; index: string; ddl: string }[] = [
   { tabelle: "mail_mails", index: "anhaenge_mediumtext", ddl: "ALTER TABLE mail_mails MODIFY anhaenge MEDIUMTEXT" },
   { tabelle: "incoming_invoices", index: "beleg_base64_mediumtext", ddl: "ALTER TABLE incoming_invoices MODIFY beleg_base64 MEDIUMTEXT" },
   { tabelle: "users", index: "users_username_unique", ddl: "ALTER TABLE users ADD UNIQUE INDEX users_username_unique (username)" },
+  { tabelle: "kontakte", index: "kontakte_email_idx", ddl: "ALTER TABLE kontakte ADD INDEX kontakte_email_idx (email)" },
+  { tabelle: "kontakte", index: "kontakte_name_plz_idx", ddl: "ALTER TABLE kontakte ADD INDEX kontakte_name_plz_idx (name, plz)" },
+  { tabelle: "kontakte", index: "kontakte_kunde_uniq", ddl: "ALTER TABLE kontakte ADD UNIQUE INDEX kontakte_kunde_uniq (kunden_id)" },
+  { tabelle: "kontakte", index: "kontakte_lieferant_uniq", ddl: "ALTER TABLE kontakte ADD UNIQUE INDEX kontakte_lieferant_uniq (lieferant_id)" },
 ];
+
+const KONTAKT_FK_MIGRATIONEN = [
+  { tabelle: "kunde_dokumente", alt: "fk_kunde_dokumente_kunde", neu: "fk_kunde_dokumente_stamm", spalte: "customer_id", ziel: "kunden_id", loeschen: "CASCADE" },
+  { tabelle: "invoice_series", alt: "invoice_series_customer_fk", neu: "invoice_series_stamm_fk", spalte: "customer_id", ziel: "kunden_id", loeschen: "CASCADE" },
+  { tabelle: "zeiteintraege", alt: "zeiteintraege_kunde_fk", neu: "zeiteintraege_stamm_fk", spalte: "customer_id", ziel: "kunden_id", loeschen: "SET NULL" },
+  { tabelle: "post_eingang", alt: "post_eingang_lieferant_fk", neu: "post_eingang_stamm_fk", spalte: "absender_lieferant_id", ziel: "lieferant_id", loeschen: "SET NULL" },
+] as const;
 
 const MEDIUMTEXT_MIGRATIONEN: { tabelle: string; spalte: string; ddl: string }[] = [
   { tabelle: "mail_entwuerfe", spalte: "anhaenge", ddl: "ALTER TABLE mail_entwuerfe MODIFY anhaenge MEDIUMTEXT" },
@@ -826,6 +910,41 @@ export async function migriereFehlendeSpalten(): Promise<void> {
       }
     } catch (e) {
       const msg = `MEDIUMTEXT ${m.tabelle}.${m.spalte}: ${e instanceof Error ? e.message : String(e)}`;
+      fehler.push(msg);
+      console.error(`[migrate] FEHLER bei ${msg}`);
+    }
+  }
+
+  try {
+    const { migriereKontaktstamm } = await import("./lib/kontaktstammMigration");
+    await migriereKontaktstamm();
+  } catch (e) {
+    const msg = `Kontaktstamm-Datenmigration: ${e instanceof Error ? e.message : String(e)}`;
+    fehler.push(msg);
+    console.error(`[migrate] FEHLER bei ${msg}`);
+  }
+
+  // Erst nach der Datenmigration: alte Kunden-/Lieferanten-FKs auf den Stamm.
+  for (const fk of KONTAKT_FK_MIGRATIONEN) {
+    try {
+      const [altRows] = (await db.execute(sql.raw(
+        `SELECT COUNT(*) AS n FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA='${dbName}' AND TABLE_NAME='${fk.tabelle}' AND CONSTRAINT_NAME='${fk.alt}' AND CONSTRAINT_TYPE='FOREIGN KEY'`,
+      ))) as unknown as [{ n: number | string }[], unknown];
+      if (Number(altRows[0]?.n ?? 0) > 0) {
+        await db.execute(sql.raw(`ALTER TABLE ${fk.tabelle} DROP FOREIGN KEY ${fk.alt}`));
+        console.log(`[migrate] ~ alter FK ${fk.alt} entfernt`);
+      }
+      const [neuRows] = (await db.execute(sql.raw(
+        `SELECT COUNT(*) AS n FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA='${dbName}' AND TABLE_NAME='${fk.tabelle}' AND CONSTRAINT_NAME='${fk.neu}' AND CONSTRAINT_TYPE='FOREIGN KEY'`,
+      ))) as unknown as [{ n: number | string }[], unknown];
+      if (Number(neuRows[0]?.n ?? 0) === 0) {
+        await db.execute(sql.raw(
+          `ALTER TABLE ${fk.tabelle} ADD CONSTRAINT ${fk.neu} FOREIGN KEY (${fk.spalte}) REFERENCES kontakte(${fk.ziel}) ON DELETE ${fk.loeschen}`,
+        ));
+        console.log(`[migrate] + FK ${fk.neu}`);
+      }
+    } catch (e) {
+      const msg = `Kontaktstamm-FK ${fk.tabelle}: ${e instanceof Error ? e.message : String(e)}`;
       fehler.push(msg);
       console.error(`[migrate] FEHLER bei ${msg}`);
     }

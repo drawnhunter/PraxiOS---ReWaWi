@@ -6,7 +6,8 @@ import Papa from "papaparse";
 import { eq } from "drizzle-orm";
 import { authedQuery, createRouter } from "./middleware";
 import { getDb } from "./queries/connection";
-import { invoices, invoiceItems, customers, products, bankAccounts } from "@db/schema";
+import { invoices, invoiceItems, products, bankAccounts } from "@db/schema";
+import { kundeFinden, listeKunden } from "./lib/kontaktstamm";
 import { computeTotals, centToDecimal } from "@contracts/invoicing";
 import { heuteBerlin } from "./lib/datum";
 
@@ -91,7 +92,7 @@ async function analysieren(rows: Record<string, string>[]): Promise<Gruppe[]> {
     });
   }
 
-  const kundenListe = await db.select().from(customers);
+  const kundenListe = await listeKunden(undefined, true);
   const produktListe = await db.select().from(products);
 
   const ausgabe: Gruppe[] = [];
@@ -186,9 +187,7 @@ export const nachweisRouter = createRouter({
       const erstellt: { id: number; zeitraum: string; arzt: string }[] = [];
       for (const g of gruppen) {
         if (!g.customerId) continue; // ohne Kundenstamm kein Entwurf
-        const kunde = await db.query.customers.findFirst({
-          where: eq(customers.id, g.customerId),
-        });
+        const kunde = await kundeFinden(g.customerId);
         const totals = computeTotals(g.positionen.map((p) => ({ ...p, beschreibung: null })));
         const datum = kwEnde(g.zeitraum);
         const ziel = kunde?.zahlungszielTage ?? 14;

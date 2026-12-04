@@ -8,9 +8,10 @@
 // number_sequences auf mindestens diese Nummer angehoben. Hintergrund: Sonst
 // vergibt finalize() spaeter eine bereits importierte Nummer → Unique-Fehler
 // auf invoices.nummer und dauerhaft blockierte Rechnungserstellung.
-import { and, eq, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { getDb } from "../queries/connection";
-import { bankAccounts, companySettings, customers, invoiceItems, invoices, numberSequences } from "@db/schema";
+import { bankAccounts, companySettings, invoiceItems, invoices, numberSequences } from "@db/schema";
+import { kundeSpeichern, listeKunden } from "./kontaktstamm";
 import { centToDecimal, formatInvoiceNumber } from "../queries/invoicing";
 
 export interface AltbestandGruppe {
@@ -103,22 +104,17 @@ export async function bucheAltbestand(gruppen: AltbestandGruppe[]): Promise<Altb
       continue;
     }
 
-    let kunde = await db.query.customers.findFirst({
-      where: and(eq(customers.name, g.kunde), eq(customers.plz, g.kundePlz ?? "")),
-    });
+    let kunde = (await listeKunden(undefined, true))
+      .find((k) => k.name === g.kunde && k.plz === (g.kundePlz ?? ""));
     if (!kunde) {
-      const [res] = await db
-        .insert(customers)
-        .values({
-          name: g.kunde,
-          strasse: g.kundeStrasse ?? "",
-          plz: g.kundePlz ?? "",
-          ort: g.kundeOrt ?? "",
-          land: "Deutschland",
-          email: g.kundeEmail,
-        })
-        .$returningId();
-      kunde = await db.query.customers.findFirst({ where: eq(customers.id, res.id) });
+      kunde = await kundeSpeichern({
+        name: g.kunde,
+        strasse: g.kundeStrasse ?? "",
+        plz: g.kundePlz ?? "",
+        ort: g.kundeOrt ?? "",
+        land: "Deutschland",
+        email: g.kundeEmail,
+      });
       kundenNeu++;
     }
 

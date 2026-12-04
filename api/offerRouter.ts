@@ -4,7 +4,6 @@ import { getDb } from "./queries/connection";
 import {
   offers,
   offerItems,
-  customers,
   companySettings,
 } from "@db/schema";
 import { eq, desc } from "drizzle-orm";
@@ -14,6 +13,7 @@ import {
   nextNumber,
 } from "./queries/invoicing";
 import { heuteBerlin, tageAddieren } from "./lib/datum";
+import { kundeFinden } from "./lib/kontaktstamm";
 
 const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format: JJJJ-MM-TT");
 
@@ -43,10 +43,12 @@ const kopfInput = z.object({
 async function ladeAngebot(id: number) {
   const a = await getDb().query.offers.findFirst({
     where: eq(offers.id, id),
-    with: { items: true, customer: true },
+    with: { items: true },
   });
   if (a?.items) a.items.sort((x, y) => x.position - y.position);
-  return a;
+  if (!a) return undefined;
+  const customer = await kundeFinden(a.customerId);
+  return { ...a, customer: customer ?? null };
 }
 
 export const offerRouter = createRouter({
@@ -68,9 +70,7 @@ export const offerRouter = createRouter({
     .input(z.object({ customerId: z.number() }))
     .mutation(async ({ input }) => {
       const db = getDb();
-      const kunde = await db.query.customers.findFirst({
-        where: eq(customers.id, input.customerId),
-      });
+      const kunde = await kundeFinden(input.customerId);
       if (!kunde) throw new Error("Kunde nicht gefunden.");
 
       const heute = heuteBerlin();
@@ -232,9 +232,7 @@ export const offerRouter = createRouter({
 
       const { invoices, invoiceItems } = await import("@db/schema");
       const heute = heuteBerlin();
-      const kunde = await db.query.customers.findFirst({
-        where: eq(customers.id, a.customerId),
-      });
+      const kunde = await kundeFinden(a.customerId);
       const settings = await db.query.companySettings.findFirst({
         where: eq(companySettings.id, 1),
       });

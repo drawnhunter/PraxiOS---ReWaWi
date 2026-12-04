@@ -644,7 +644,7 @@ export const kundeDokumente = mysqlTable("kunde_dokumente", {
   id: serial("id").primaryKey(),
   customerId: bigint("customer_id", { mode: "number", unsigned: true })
     .notNull()
-    .references(() => customers.id, { onDelete: "cascade" }),
+    .references(() => kontakte.kundenId, { onDelete: "cascade" }),
   dateiname: varchar("dateiname", { length: 255 }).notNull(),
   base64: mediumtext("base64").notNull(),
   mime: varchar("mime", { length: 60 }).notNull(),
@@ -680,7 +680,7 @@ export const invoiceSeries = mysqlTable("invoice_series", {
   id: serial("id").primaryKey(),
   customerId: bigint("customer_id", { mode: "number", unsigned: true })
     .notNull()
-    .references(() => customers.id, { onDelete: "cascade" }),
+    .references(() => kontakte.kundenId, { onDelete: "cascade" }),
   titel: varchar("titel", { length: 255 }).notNull(),
   intervallTage: int("intervall_tage").notNull().default(30),
   naechsteFaellig: date("naechste_faellig", { mode: "string" }).notNull(),
@@ -938,20 +938,71 @@ export const mailEntwuerfe = mysqlTable("mail_entwuerfe", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
 
-// ── Kontakte (Adressbuch; Quelle pro Kontakt dokumentiert — DSGVO) ────────
-export const kontakte = mysqlTable("kontakte", {
-  id: serial("id").primaryKey(),
-  name: varchar("name", { length: 255 }).notNull(),
-  email: varchar("email", { length: 320 }).notNull(),
-  telefon: varchar("telefon", { length: 60 }),
-  firma: varchar("firma", { length: 255 }),
-  notiz: text("notiz"),
-  quelle: varchar("quelle", { length: 40 }).notNull().default("manuell"), // mail / kunde / manuell
-  erstelltVon: varchar("erstellt_von", { length: 40 }).notNull().default("mensch"), // agent / mensch / system
-  createdAt: timestamp("created_at").notNull().defaultNow(),
-  updatedAt: timestamp("updated_at").notNull().defaultNow().onUpdateNow(),
-},
-  (t) => [uniqueIndex("kontakte_email_uniq").on(t.email)],
+// ── Kontaktstamm (v1.23.0): gemeinsame Kartei für Kontakte/Kunden/Lieferanten ─
+// kundenId/lieferantId bleiben die bisherigen, in Belegen referenzierten IDs.
+// Dadurch können Kunde und Lieferant denselben Stammkontakt nutzen, ohne dass
+// sich Bestandsbelege oder Nummernkreise ändern. customers/suppliers bleiben
+// ausschließlich als Migrationsquelle und ID-Historie erhalten.
+export const kontakte = mysqlTable(
+  "kontakte",
+  {
+    id: serial("id").primaryKey(),
+    typ: mysqlEnum("typ", ["kontakt", "kunde", "lieferant", "beides"]).notNull().default("kontakt"),
+    kundenId: bigint("kunden_id", { mode: "number", unsigned: true }),
+    lieferantId: bigint("lieferant_id", { mode: "number", unsigned: true }),
+    name: varchar("name", { length: 255 }).notNull(),
+    vorname: varchar("vorname", { length: 255 }),
+    zusatz: varchar("zusatz", { length: 255 }),
+    email: varchar("email", { length: 320 }),
+    telefon: varchar("telefon", { length: 60 }),
+    firma: varchar("firma", { length: 255 }),
+    strasse: varchar("strasse", { length: 255 }),
+    hausnummer: varchar("hausnummer", { length: 30 }),
+    plz: varchar("plz", { length: 20 }),
+    ort: varchar("ort", { length: 100 }),
+    land: varchar("land", { length: 100 }).notNull().default("Deutschland"),
+    ustIdNr: varchar("ust_id_nr", { length: 50 }),
+    zahlungszielTage: int("zahlungsziel_tage"),
+    kategorieId: bigint("kategorie_id", { mode: "number", unsigned: true }),
+    debitornummer: int("debitornummer"),
+    kreditornummer: int("kreditornummer"),
+    synonym: varchar("synonym", { length: 12 }),
+    notiz: text("notiz"), // Altbestand der Mail-Kartei; neue Schreibwege nutzen bemerkung
+    bemerkung: text("bemerkung"),
+    archiviert: boolean("archiviert").notNull().default(false),
+    quelle: varchar("quelle", { length: 40 }).notNull().default("manuell"), // mail / kunde / lieferant / manuell
+    erstelltVon: varchar("erstellt_von", { length: 40 }).notNull().default("mensch"), // agent / mensch / system
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow().onUpdateNow(),
+  },
+  (t) => [
+    index("kontakte_email_idx").on(t.email),
+    index("kontakte_name_plz_idx").on(t.name, t.plz),
+    uniqueIndex("kontakte_kunde_uniq").on(t.kundenId),
+    uniqueIndex("kontakte_lieferant_uniq").on(t.lieferantId),
+  ],
+);
+
+// Zusätzliche Liefer-/Rechnungsadressen; die Hauptadresse bleibt am Kontakt.
+export const kontaktAdressen = mysqlTable(
+  "kontakt_adressen",
+  {
+    id: serial("id").primaryKey(),
+    kontaktId: bigint("kontakt_id", { mode: "number", unsigned: true })
+      .notNull()
+      .references(() => kontakte.id, { onDelete: "cascade" }),
+    bezeichnung: varchar("bezeichnung", { length: 100 }).notNull().default("Weitere Adresse"),
+    name: varchar("name", { length: 255 }),
+    zusatz: varchar("zusatz", { length: 255 }),
+    strasse: varchar("strasse", { length: 255 }).notNull(),
+    hausnummer: varchar("hausnummer", { length: 30 }),
+    plz: varchar("plz", { length: 20 }).notNull(),
+    ort: varchar("ort", { length: 100 }).notNull(),
+    land: varchar("land", { length: 100 }).notNull().default("Deutschland"),
+    bemerkung: text("bemerkung"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("kontakt_adressen_kontakt_idx").on(t.kontaktId)],
 );
 
 // ── Kalender: Termine (ICS-Feed für Google & Co., Agent-endpunkte) ─────────

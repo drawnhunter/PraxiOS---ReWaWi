@@ -108,6 +108,77 @@ CREATE TABLE `credit_notes` (
   KEY `credit_notes_invoice_idx` (`invoice_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci AUTO_INCREMENT=2030001;
 
+DROP TABLE IF EXISTS `kontakt_adressen`;
+DROP TABLE IF EXISTS `kontakte`;
+CREATE TABLE `kontakte` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `typ` enum('kontakt','kunde','lieferant','beides') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'kontakt',
+  `kunden_id` bigint unsigned DEFAULT NULL,
+  `lieferant_id` bigint unsigned DEFAULT NULL,
+  `name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `zusatz` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `vorname` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `email` varchar(320) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `telefon` varchar(60) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `firma` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `strasse` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `hausnummer` varchar(30) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `plz` varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `ort` varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `land` varchar(100) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'Deutschland',
+  `ust_id_nr` varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `zahlungsziel_tage` int DEFAULT NULL,
+  `kategorie_id` bigint unsigned DEFAULT NULL,
+  `debitornummer` int DEFAULT NULL,
+  `kreditornummer` int DEFAULT NULL,
+  `synonym` varchar(12) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `notiz` text COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `bemerkung` text COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `archiviert` tinyint(1) NOT NULL DEFAULT '0',
+  `quelle` varchar(40) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'manuell',
+  `erstellt_von` varchar(40) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'mensch',
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `kontakte_email_idx` (`email`),
+  KEY `kontakte_name_plz_idx` (`name`,`plz`),
+  UNIQUE KEY `kontakte_kunde_uniq` (`kunden_id`),
+  UNIQUE KEY `kontakte_lieferant_uniq` (`lieferant_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `kontakt_adressen` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `kontakt_id` bigint unsigned NOT NULL,
+  `bezeichnung` varchar(100) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'Weitere Adresse',
+  `name` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `zusatz` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `strasse` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `hausnummer` varchar(30) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `plz` varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `ort` varchar(100) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `land` varchar(100) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'Deutschland',
+  `bemerkung` text COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `kontakt_adressen_kontakt_idx` (`kontakt_id`),
+  CONSTRAINT `fk_kontakt_adressen_kontakt` FOREIGN KEY (`kontakt_id`) REFERENCES `kontakte` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+DROP TABLE IF EXISTS `kunde_dokumente`;
+CREATE TABLE `kunde_dokumente` (
+  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `customer_id` bigint unsigned NOT NULL,
+  `dateiname` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `base64` mediumtext COLLATE utf8mb4_unicode_ci NOT NULL,
+  `mime` varchar(60) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `kategorie` varchar(60) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'sonstiges',
+  `bemerkung` text COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `kunde_dokumente_kunde` (`customer_id`),
+  CONSTRAINT `fk_kunde_dokumente_stamm` FOREIGN KEY (`customer_id`) REFERENCES `kontakte` (`kunden_id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 DROP TABLE IF EXISTS `customers`;
 CREATE TABLE `customers` (
   `id` bigint unsigned NOT NULL AUTO_INCREMENT,
@@ -222,7 +293,7 @@ CREATE TABLE `invoice_series` (
   `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`) /*T![clustered_index] CLUSTERED */,
   KEY `invoice_series_customer` (`customer_id`),
-  CONSTRAINT `invoice_series_customer_fk` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE CASCADE
+  CONSTRAINT `invoice_series_stamm_fk` FOREIGN KEY (`customer_id`) REFERENCES `kontakte` (`kunden_id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 DROP TABLE IF EXISTS `invoices`;
@@ -533,7 +604,7 @@ CREATE TABLE `post_eingang` (
   KEY `post_eingang_lieferant` (`absender_lieferant_id`),
   KEY `post_eingang_kategorie` (`kategorie_id`),
   KEY `post_eingang_eingang` (`incoming_invoice_id`),
-  CONSTRAINT `post_eingang_lieferant_fk` FOREIGN KEY (`absender_lieferant_id`) REFERENCES `suppliers` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `post_eingang_stamm_fk` FOREIGN KEY (`absender_lieferant_id`) REFERENCES `kontakte` (`lieferant_id`) ON DELETE SET NULL,
   CONSTRAINT `post_eingang_kategorie_fk` FOREIGN KEY (`kategorie_id`) REFERENCES `kategorien` (`id`) ON DELETE SET NULL,
   CONSTRAINT `post_eingang_eingang_fk` FOREIGN KEY (`incoming_invoice_id`) REFERENCES `incoming_invoices` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -687,7 +758,7 @@ CREATE TABLE `zeiteintraege` (
   KEY `zeiteintraege_rechnung` (`invoice_id`),
   KEY `zeiteintraege_von` (`von`),
   CONSTRAINT `zeiteintraege_mitarbeiter_fk` FOREIGN KEY (`mitarbeiter_id`) REFERENCES `mitarbeiter` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `zeiteintraege_kunde_fk` FOREIGN KEY (`customer_id`) REFERENCES `customers` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `zeiteintraege_stamm_fk` FOREIGN KEY (`customer_id`) REFERENCES `kontakte` (`kunden_id`) ON DELETE SET NULL,
   CONSTRAINT `zeiteintraege_rechnung_fk` FOREIGN KEY (`invoice_id`) REFERENCES `invoices` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

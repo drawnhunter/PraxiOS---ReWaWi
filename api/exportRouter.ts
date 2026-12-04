@@ -2,7 +2,8 @@
 import { z } from "zod";
 import { authedQuery, createRouter } from "./middleware";
 import { getDb } from "./queries/connection";
-import { invoices, creditNotes, customers, companySettings, incomingInvoices, postEingang, bankTransaktionen, kategorien } from "@db/schema";
+import { invoices, creditNotes, companySettings, incomingInvoices, postEingang, bankTransaktionen, kategorien } from "@db/schema";
+import { kundeFinden, kundeSpeichern, listeKunden, listeLieferanten } from "./lib/kontaktstamm";
 import { eq, and, gte, lte, isNull, sql } from "drizzle-orm";
 import { erzeugeXrechnung } from "./xrechnung";
 import { ladeFirmaLive } from "./pdfBelege";
@@ -36,7 +37,7 @@ export async function baueDatevStapel(von: string, bis: string, opt?: { nurFreig
         ),
         with: { items: true, invoice: true },
       }),
-      db.query.customers.findMany(),
+      listeKunden(undefined, true),
     ]);
 
     const [eingaenge] = await Promise.all([
@@ -93,7 +94,7 @@ export async function baueDatevStapel(von: string, bis: string, opt?: { nurFreig
       const k = kundeById.get(customerId);
       if (k?.debitornummer) return k.debitornummer;
       const nr = naechste++;
-      await db.update(customers).set({ debitornummer: nr }).where(eq(customers.id, customerId));
+      await kundeSpeichern({ debitornummer: nr }, customerId);
       if (k) k.debitornummer = nr;
       hinweise.push(`Kunde „${k?.name ?? customerId}“ erhielt Debitornummer ${nr}.`);
       return nr;
@@ -162,7 +163,9 @@ export async function baueDatevStapel(von: string, bis: string, opt?: { nurFreig
     }
 
     // ── Eingangsrechnungen: Soll Aufwandskonto an Kreditor (BU 9 = 19 % VSt,
-    // 8 = 7 % VSt). Kreditor = Startnummer + Lieferanten-ID, sonst Sammelkonto.
+    // 8 = 7 % VSt). Explizite Kreditornummer aus dem Stamm hat Vorrang.
+    const lieferanten = await listeLieferanten(undefined, true);
+    const kreditorById = new Map(lieferanten.map((l) => [l.id, l.kreditornummer]));
     const sammelKreditor = s.datevKontenrahmen === "SKR04" ? "3300" : "1600";
     const standardAufwand =
       s.aufwandskontoDefault ?? (s.datevKontenrahmen === "SKR04" ? "6305" : "4900");
@@ -172,7 +175,7 @@ export async function baueDatevStapel(von: string, bis: string, opt?: { nurFreig
       const satz = netto > 0 ? Math.round((ust / netto) * 100) : 0;
       const bu = ust <= 0 ? "" : satz === 19 ? "9" : satz === 7 ? "8" : "";
       const kreditor = e.postLieferantId
-        ? String(s.kreditorStartnummer + e.postLieferantId)
+        ? String(kreditorById.get(e.postLieferantId) ?? s.kreditorStartnummer + e.postLieferantId)
         : sammelKreditor;
       // Eingangsbeleg-Datei (aus GoBD-Archiv in der DB)
       let belegDatei: string | undefined;
@@ -315,9 +318,7 @@ export const exportRouter = createRouter({
         handelsregister: (snap?.handelsregister ?? live?.handelsregister ?? null) as string | null,
       };
 
-      const kundeRow = await getDb().query.customers.findFirst({
-        where: (k, { eq: eqFn }) => eqFn(k.id, r.customerId),
-      });
+      const kundeRow = await kundeFinden(r.customerId);
 
       const bankSnap = r.bankSnapshot ? JSON.parse(r.bankSnapshot) : null;
       const bank = bankSnap?.iban

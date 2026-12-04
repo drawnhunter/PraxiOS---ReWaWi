@@ -3,7 +3,7 @@
 import { getDb } from "../queries/connection";
 import {
   invoices, incomingInvoices, bankTransaktionen, bankAccounts,
-  customers, kategorien,
+  kontakte, kategorien,
 } from "@db/schema";
 import { and, asc, desc, eq, gte, isNotNull, isNull, lte, sql } from "drizzle-orm";
 
@@ -182,9 +182,9 @@ async function berichtSteuerRuecklage(p: BerichtParams): Promise<Bericht> {
 async function berichtZm(p: BerichtParams): Promise<Bericht> {
   const db = getDb();
   const rows = await db
-    .select({ r: invoices, kunde: customers })
+    .select({ r: invoices, kunde: kontakte })
     .from(invoices)
-    .leftJoin(customers, eq(invoices.customerId, customers.id))
+    .leftJoin(kontakte, eq(invoices.customerId, kontakte.kundenId))
     .where(and(eq(invoices.status, "finalisiert"), gte(invoices.rechnungsdatum, p.von), lte(invoices.rechnungsdatum, p.bis)));
   const eu = rows.filter((x) => x.kunde && x.kunde.land && x.kunde.land !== "Deutschland");
   const zeilen: BerichtZeile[] = eu

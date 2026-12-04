@@ -29,7 +29,7 @@ export async function extrahiereKandidaten(kontoId?: number): Promise<KontaktKan
     .groupBy(mailMails.absenderAdresse, mailMails.absenderName);
 
   const vorhandene = await db.select({ email: kontakte.email }).from(kontakte);
-  const bekannt = new Set(vorhandene.map((k) => k.email.toLowerCase()));
+  const bekannt = new Set(vorhandene.map((k) => k.email?.toLowerCase()).filter((e): e is string => Boolean(e)));
 
   return rows
     .filter((r) => r.email && r.email.includes("@") && !r.email.startsWith("noreply@") && !r.email.startsWith("no-reply@"))

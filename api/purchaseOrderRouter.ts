@@ -4,12 +4,12 @@ import { getDb } from "./queries/connection";
 import {
   purchaseOrders,
   purchaseOrderItems,
-  suppliers,
   companySettings,
 } from "@db/schema";
 import { eq, desc } from "drizzle-orm";
 import { computeTotals, centToDecimal, nextNumber } from "./queries/invoicing";
 import { heuteBerlin } from "./lib/datum";
+import { lieferantFinden } from "./lib/kontaktstamm";
 
 const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format: JJJJ-MM-TT");
 
@@ -44,12 +44,14 @@ async function ladeBestellungMitDetails(id: number) {
   const db = getDb();
   const bestellung = await db.query.purchaseOrders.findFirst({
     where: eq(purchaseOrders.id, id),
-    with: { items: true, supplier: true },
+    with: { items: true },
   });
   if (bestellung?.items) {
     bestellung.items.sort((a, b) => a.position - b.position);
   }
-  return bestellung;
+  if (!bestellung) return undefined;
+  const supplier = await lieferantFinden(bestellung.supplierId);
+  return { ...bestellung, supplier: supplier ?? null };
 }
 
 export const purchaseOrderRouter = createRouter({
@@ -78,9 +80,7 @@ export const purchaseOrderRouter = createRouter({
     .input(z.object({ supplierId: z.number() }))
     .mutation(async ({ input }) => {
       const db = getDb();
-      const lieferant = await db.query.suppliers.findFirst({
-        where: eq(suppliers.id, input.supplierId),
-      });
+      const lieferant = await lieferantFinden(input.supplierId);
       if (!lieferant) throw new Error("Lieferant nicht gefunden.");
 
       const heute = heuteBerlin();

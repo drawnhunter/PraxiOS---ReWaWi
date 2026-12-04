@@ -1,13 +1,14 @@
 // ── Post Manager: Posteingang (gescannte Belege & Dokumente) ───────────────
 import { z } from "zod";
-import { and, desc, eq, isNotNull, isNull, like, or } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, or } from "drizzle-orm";
 import { authedQuery, createRouter } from "./middleware";
 import { getDb } from "./queries/connection";
-import { incomingInvoices, kategorien, postEingang, suppliers } from "@db/schema";
+import { incomingInvoices, kategorien, postEingang, kontakte } from "@db/schema";
 import { erzeugePostEingang, mimeAusName } from "./lib/posteingang";
 import { duplikatEingangsrechnung } from "./lib/einrechnung";
 import { extrahiereFelder, ocrBeleg } from "./ocr";
 import { heuteBerlin } from "./lib/datum";
+import { lieferantFinden, listeLieferanten } from "./lib/kontaktstamm";
 
 const datumSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
@@ -31,7 +32,7 @@ const bearbeitenInput = z.object({
 
 async function lieferantName(lieferantId: number | null | undefined, freitext: string | null | undefined) {
   if (lieferantId) {
-    const l = await getDb().query.suppliers.findFirst({ where: eq(suppliers.id, lieferantId) });
+    const l = await lieferantFinden(lieferantId);
     if (l) return l.name;
   }
   return freitext?.trim() || "Unbekannt";
@@ -62,13 +63,13 @@ export const posteingangRouter = createRouter({
           faelligAm: postEingang.faelligAm,
           wiedervorlageAm: postEingang.wiedervorlageAm,
           quelle: postEingang.quelle,
-          lieferantName: suppliers.name,
+          lieferantName: kontakte.name,
           absenderFreitext: postEingang.absenderFreitext,
           kategorieName: kategorien.name,
           createdAt: postEingang.createdAt,
         })
         .from(postEingang)
-        .leftJoin(suppliers, eq(postEingang.absenderLieferantId, suppliers.id))
+        .leftJoin(kontakte, eq(postEingang.absenderLieferantId, kontakte.lieferantId))
         .leftJoin(kategorien, eq(postEingang.kategorieId, kategorien.id))
         .where(bedingungen.length ? and(...bedingungen) : undefined)
         .orderBy(desc(postEingang.createdAt), desc(postEingang.id))
@@ -77,9 +78,9 @@ export const posteingangRouter = createRouter({
 
   get: authedQuery.input(z.object({ id: z.number().int() })).query(async ({ input }) => {
     const rows = await getDb()
-      .select({ r: postEingang, lieferantName: suppliers.name })
+      .select({ r: postEingang, lieferantName: kontakte.name })
       .from(postEingang)
-      .leftJoin(suppliers, eq(postEingang.absenderLieferantId, suppliers.id))
+      .leftJoin(kontakte, eq(postEingang.absenderLieferantId, kontakte.lieferantId))
       .where(eq(postEingang.id, input.id))
       .limit(1);
     if (!rows[0]) throw new Error("Dokument nicht gefunden.");
@@ -238,20 +239,17 @@ export const posteingangRouter = createRouter({
     let lieferant: { id: number; name: string } | null = null;
     const kandidat = felder.absender.wert?.toLowerCase();
     if (kandidat && kandidat.length >= 3) {
-      const treffer = await getDb()
-        .select({ id: suppliers.id, name: suppliers.name })
-        .from(suppliers)
-        .where(like(suppliers.name, `%${felder.absender.wert!.slice(0, 60)}%`))
-        .limit(1);
-      if (treffer[0]) lieferant = treffer[0];
+      const suchbegriff = felder.absender.wert!.slice(0, 60).toLowerCase();
+      const treffer = (await listeLieferanten(undefined, true))
+        .filter((l) => l.name.toLowerCase().includes(suchbegriff))
+        .slice(0, 1);
+      if (treffer[0]) lieferant = { id: treffer[0].id, name: treffer[0].name };
     }
 
     // v1.6 Regelwerk: Lieferant hat Standard-Kategorie -> Konto/USt vorschlagen
     let regelwerk: { kategorieId: number; kategorieName: string; konto: string | null; ustSatz: number } | null = null;
     if (lieferant) {
-      const lf = await getDb().query.suppliers.findFirst({
-        where: eq(suppliers.id, lieferant.id),
-      });
+      const lf = await lieferantFinden(lieferant.id);
       if (lf?.kategorieId) {
         const kat = await getDb().query.kategorien.findFirst({
           where: eq(kategorien.id, lf.kategorieId),
@@ -289,11 +287,11 @@ export const posteingangRouter = createRouter({
         betrag: postEingang.betrag,
         faelligAm: postEingang.faelligAm,
         wiedervorlageAm: postEingang.wiedervorlageAm,
-        lieferantName: suppliers.name,
+        lieferantName: kontakte.name,
         absenderFreitext: postEingang.absenderFreitext,
       })
       .from(postEingang)
-      .leftJoin(suppliers, eq(postEingang.absenderLieferantId, suppliers.id))
+      .leftJoin(kontakte, eq(postEingang.absenderLieferantId, kontakte.lieferantId))
       .where(
         and(
           or(isNotNull(postEingang.faelligAm), isNotNull(postEingang.wiedervorlageAm)),

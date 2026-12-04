@@ -8,7 +8,6 @@ import { extrahiereXmlAusPdf } from "./zugferdPdf";
 import { bucheEingangsrechnungAusXml } from "./lib/einrechnung";
 import { erzeugePostEingang, mimeAusName } from "./lib/posteingang";
 import { erkenneSumUpMerkmale } from "./lib/sumupPdf";
-import { getDb } from "./queries/connection";
 
 const ROUTEN = ["erechnung", "post", "altbestand", "kunden", "produkte", "bank", "nemliste", "unbekannt"] as const;
 type Route = (typeof ROUTEN)[number];
@@ -182,7 +181,8 @@ export const magicImportRouter = createRouter({
             const { parseNemDokument, legeLieferscheinAusNemAn } = await import("./lib/nemWord");
             const { besterTreffer } = await import("@contracts/fuzzy");
             const dok = parseNemDokument(puffer);
-            const kunden = await getDb().query.customers.findMany();
+            const { listeKunden } = await import("./lib/kontaktstamm");
+            const kunden = await listeKunden(undefined, true);
             const kt = dok.name ? besterTreffer(kunden, dok.name, (k) => k.name, 60) : null;
             if (!kt) {
               ergebnisse.push({

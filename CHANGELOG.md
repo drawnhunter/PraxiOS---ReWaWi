@@ -2,6 +2,17 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/de/) · Versionierung: SemVer.
 
+## [1.23.0] — 2026-12-04
+
+### Gemeinsamer Kontaktstamm (Bus #236)
+
+- **Eine Kartei für Kontakte, Kunden und Lieferanten:** Typ-Auswahl inklusive „Kunde + Lieferant“, getrennte Straße/Hausnummer, Finanz-, Zahlungs- und Bemerkungsfelder sowie mehrere Zusatzadressen pro Kontakt.
+- **Bestands-IDs bleiben stabil:** `kunden_id` und `lieferant_id` am Stammkontakt übernehmen die bisherigen `customers.id`/`suppliers.id`; Rechnungen, Angebote, Bestellungen, Lieferscheine, Serien und Zeitnachweise behalten ihre Referenzen.
+- **Idempotente Datenmigration:** Dedupe zuerst über normalisierte E-Mail, danach Name + PLZ. Historische Dubletten mit bereits vergebenen Rollen-IDs werden nicht zusammengeführt; die Alttabellen bleiben als Migrationsquelle und ID-Historie erhalten.
+- **Alle operativen Module auf den Stamm umgestellt:** Kunden-/Lieferanten-Router, Belege, Importe, Mail, Post Manager, Berichte, Lager, Kalender, Zeiterfassung, Pseudonymisierung und Agent-API. Bestehende Fremdschlüssel werden nach der Datenmigration auf den Stamm umgezogen.
+- **Schutz vor Datenverlust:** Stammkontakte werden archiviert statt hart gelöscht; Zusatzadressen bleiben separat verwaltbar. Der bisherige Agent-Endpunkt `DELETE /kontakt/:id` dokumentiert dieses Verhalten ausdrücklich.
+- **DATEV:** Eine explizit gepflegte Kreditornummer hat Vorrang vor der bisherigen Startnummer-plus-ID-Regel.
+
 ## [1.22.4] — 2026-11-26
 
 ### Sicherheits-Runde (Bus #213/#215/#217/#218)
