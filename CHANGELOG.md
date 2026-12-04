@@ -2,6 +2,15 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/de/) · Versionierung: SemVer.
 
+## [1.23.2] — 2026-12-04
+
+### Behoben — Mail-Suche und Weiterleiten
+
+- **Suchergebnisse respektieren wieder die sichtbar gewählte Sortierung:** Eine versteckte Relevanz-CASE-Sortierung stufte alte Betreff-Treffer höher als neue Absender-Treffer und übersteuerte „Datum ↓“. Dadurch konnte etwa die aktuelle Mail von „Roland Essler“ bei über 40 Treffern hinter alten Yahoo-/Betreff-Treffern auf einer späteren Seite verschwinden. Datum, Absender und Größe sortieren nun auch während der Suche wie ausgewählt.
+- **Robuste Groß-/Kleinschreibung:** Freitext und `from:`/`to:`/`subject:`/`text:` verwenden ausdrücklich normalisierte Kleinschreibung auf beiden Seiten statt sich auf die MySQL-Collation zu verlassen. Absendername, Absenderadresse, Empfänger, Betreff, Text und Anhang-Namen bleiben eingeschlossen. Dieselbe Normalisierung gilt für eigene Versendungen.
+- **Weiterleiten übernimmt alle Anhänge:** Der bisherige Handler übergab nur Betreff und Zitat an den Verfassen-Tab. Jetzt werden sämtliche Anhänge über Inline-Inhalt → Post Manager → IMAP vollständig geladen und an Entwurf/Versand übergeben. Ist ein Anhang nicht verfügbar, bricht die Aktion mit sichtbarem Fehler ab statt still eine unvollständige Mail zu öffnen.
+- **Tests:** Vitest erfasst nun auch `src/**/*.test.ts`; neue Regressionen decken die Essler-Suchkonstellation, Sortierungs-Schutz, mehrere Anhänge, Fehlerabbruch und Mails ohne Anhang ab. Der Browser-Klickfluss prüft zusätzlich die tatsächlich gespeicherte Entwurfs-Payload inklusive PDF-Base64.
+
 ## [1.23.1] — 2026-12-04
 
 ### Behoben

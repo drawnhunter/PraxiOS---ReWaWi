@@ -21,6 +21,7 @@ import { MailVerfassen, VerfassenSchliessenDialog, type VerfassenStart } from ".
 import { AnhangVorschauDialog } from "@/components/AnhangVorschauDialog";
 import { SplitButton } from "@/components/SplitButton";
 import { SeitenEinstellung } from "@/components/SeitenEinstellung";
+import { ladeWeiterleitungsAnhaenge } from "@/lib/mailWeiterleitung";
 
 function datumFmt(d: string | Date | null): string {
   if (!d) return "—";
@@ -1355,6 +1356,8 @@ export function MailDetail({ id, kompakt, onAntworten, onTabOeffnen, onAusklappe
   const markieren = trpc.postfach.markieren.useMutation();
   const [belegOk, setBelegOk] = useState<string | null>(null);
   const [adressDialog, setAdressDialog] = useState<{ name: string | null; adresse: string } | null>(null);
+  const [weiterleitung, setWeiterleitung] = useState<"idle" | "laedt">("idle");
+  const [weiterleitungsFehler, setWeiterleitungsFehler] = useState("");
   // v1.22.1: Übersetzung (lokale LibreTranslate, Cache) + Original/Toggle
   const [uebersetzung, setUebersetzung] = useState<{ text: string; gecached: boolean } | null>(null);
   const [ansicht, setAnsicht] = useState<"original" | "uebersetzung" | "beide">("original");
@@ -1479,13 +1482,26 @@ export function MailDetail({ id, kompakt, onAntworten, onTabOeffnen, onAusklappe
       references: m.messageId ?? null,
     });
   };
-  const weiterleiten = () => {
-    const zitatHtml = zitatBlock(m);
-    onAntworten({
-      kontoId: m.kontoId,
-      betreff: m.betreff?.startsWith("Fwd:") ? m.betreff : `Fwd: ${m.betreff ?? ""}`,
-      html: `<p><br></p>${zitatHtml}`,
-    });
+  const weiterleiten = async () => {
+    if (weiterleitung === "laedt") return;
+    setWeiterleitung("laedt");
+    setWeiterleitungsFehler("");
+    try {
+      // Inline → Post Manager → IMAP: derselbe vollständige Pfad wie beim
+      // Öffnen eines Anhangs. Erst danach darf der Verfassen-Tab öffnen.
+      const anhaenge = await ladeWeiterleitungsAnhaenge(m.anhaengeMeta, anhangInhalt);
+      const zitatHtml = zitatBlock(m);
+      onAntworten({
+        kontoId: m.kontoId,
+        betreff: m.betreff?.startsWith("Fwd:") ? m.betreff : `Fwd: ${m.betreff ?? ""}`,
+        html: `<p><br></p>${zitatHtml}`,
+        anhaenge,
+      });
+    } catch (e) {
+      setWeiterleitungsFehler(`Weiterleitung nicht geöffnet — ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setWeiterleitung("idle");
+    }
   };
   const emlDownload = async () => {
     const r = await utils.postfach.eml.fetch({ mailId: id });
@@ -1576,7 +1592,7 @@ ${inhalt}
             onKlick={antworten}
             eintraege={[
               { label: "Allen antworten", onKlick: allenAntworten },
-              { label: "Weiterleiten", onKlick: weiterleiten },
+              { label: weiterleitung === "laedt" ? "Anhänge werden geladen …" : "Weiterleiten", onKlick: weiterleiten },
             ]}
           />
           <SplitButton
@@ -1627,6 +1643,8 @@ ${inhalt}
             <Trash2 className="h-4 w-4" />
           </Button>
         </div>
+        {weiterleitung === "laedt" && <p className="mt-1.5 text-xs text-neutral-500">Anhänge werden für die Weiterleitung vollständig geladen …</p>}
+        {weiterleitungsFehler && <p className="mt-1.5 rounded-md bg-red-50 px-3 py-1.5 text-xs text-red-700">{weiterleitungsFehler}</p>}
         {uebersetzungFehler && <p className="mt-1.5 text-xs text-red-600">{uebersetzungFehler}</p>}
         {belegOk && <p className="mt-2 rounded-md bg-green-50 px-3 py-1.5 text-xs text-green-800">{belegOk} — Betrag in Eingangsbelege nachtragen.</p>}
       {m.ablageFehler && (

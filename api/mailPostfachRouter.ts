@@ -5,7 +5,14 @@ import { z } from "zod";
 import { authedQuery, createRouter } from "./middleware";
 import { getDb } from "./queries/connection";
 import { mailMails, emailKonten, postEingang } from "@db/schema";
-import { and, asc, desc, eq, isNull, like, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, like, or, sql, type SQLWrapper } from "drizzle-orm";
+import { mailFreitextEnthalten, normalisiereMailSuchtext } from "./lib/mailSuche";
+
+/** MySQL-Collation soll nicht darüber entscheiden, ob Essler/essler gleich ist. */
+function mailTextLike(feld: SQLWrapper, wert: string) {
+  const muster = `%${normalisiereMailSuchtext(wert)}%`;
+  return sql`LOWER(COALESCE(${feld}, '')) LIKE ${muster}`;
+}
 
 /** Sichtbare Konto-IDs des Benutzers (users.mailKontoIds JSON; null = alle). */
 async function sichtbareKontoIds(user: { id?: number } | undefined): Promise<number[] | null> {
@@ -105,7 +112,6 @@ export const mailPostfachRouter = createRouter({
       if (input.kontoId) await pruefeSichtbarkeit(ctx.user, input.kontoId);
       const sichtbar = await sichtbareKontoIds(ctx.user);
       const bedingungen = [];
-      let relevanz: ReturnType<typeof sql> | null = null;
       // v1.21.7: Papierkorb-Einträge tauchen in der normalen Liste nie auf
       bedingungen.push(isNull(mailMails.geloeschtAm));
       if (input.kontoId) bedingungen.push(eq(mailMails.kontoId, input.kontoId));
@@ -129,11 +135,10 @@ export const mailPostfachRouter = createRouter({
         const { betreff, absenderName, absenderAdresse, empfaenger, textPlain, textHtml, anhaenge, gelesen, markiert, datum } = mailMails;
         const rest: string[] = [];
         const pushText = (feld: string, wert: string) => {
-          const muster = `%${wert}%`;
-          if (feld === "from") bedingungen.push(or(like(absenderName, muster), like(absenderAdresse, muster)));
-          else if (feld === "to") bedingungen.push(like(empfaenger, muster));
-          else if (feld === "betreff" || feld === "subject") bedingungen.push(like(betreff, muster));
-          else if (feld === "text") bedingungen.push(or(like(textPlain, muster), like(textHtml, muster)));
+          if (feld === "from") bedingungen.push(or(mailTextLike(absenderName, wert), mailTextLike(absenderAdresse, wert)));
+          else if (feld === "to") bedingungen.push(mailTextLike(empfaenger, wert));
+          else if (feld === "betreff" || feld === "subject") bedingungen.push(mailTextLike(betreff, wert));
+          else if (feld === "text") bedingungen.push(or(mailTextLike(textPlain, wert), mailTextLike(textHtml, wert)));
         };
         for (const token of input.q.trim().split(/\s+/)) {
           const m = token.match(/^(from|to|betreff|subject|text|before|after):(.+)$/i);
@@ -154,20 +159,19 @@ export const mailPostfachRouter = createRouter({
           else rest.push(token);
         }
         for (const wort of rest) {
-          const muster = `%${wort}%`;
           bedingungen.push(or(
-            like(betreff, muster),
-            like(absenderName, muster),
-            like(absenderAdresse, muster),
-            like(empfaenger, muster),
-            like(textPlain, muster),
-            like(textHtml, muster),
-            like(anhaenge, muster),
+            mailTextLike(betreff, wort),
+            mailTextLike(absenderName, wort),
+            mailTextLike(absenderAdresse, wort),
+            mailTextLike(empfaenger, wort),
+            mailTextLike(textPlain, wort),
+            mailTextLike(textHtml, wort),
+            mailTextLike(anhaenge, wort),
           ));
         }
-        // Relevanz: exakte Feld-Treffer zuerst, dann Datum
-        const q0 = `%${rest.join(" ") || input.q.trim()}%`;
-        relevanz = sql`(CASE WHEN ${betreff} LIKE ${q0} THEN 4 WHEN ${absenderAdresse} LIKE ${q0} OR ${empfaenger} LIKE ${q0} THEN 3 WHEN ${absenderName} LIKE ${q0} THEN 2 WHEN ${textPlain} LIKE ${q0} OR ${anhaenge} LIKE ${q0} THEN 1 ELSE 0 END)`;
+        // v1.23.2: Keine versteckte Relevanzsortierung mehr. Sie verdrängte
+        // neue Absender-Treffer hinter alte Betreff-Treffer und übersteuerte
+        // die sichtbar gewählte Sortierung („Datum ↓“).
       }
       const seite = input.seite;
       const PRO_SEITE = 40;
@@ -176,15 +180,13 @@ export const mailPostfachRouter = createRouter({
         .from(mailMails)
         .where(bedingungen.length ? and(...bedingungen) : undefined)
         .orderBy(
-          ...(relevanz
-            ? [desc(relevanz), desc(mailMails.datum), desc(mailMails.id)]
-            : input.sortBy === "absender"
-              ? [input.sortDir === "desc" ? desc(mailMails.absenderAdresse) : asc(mailMails.absenderAdresse)]
-              : input.sortBy === "groesse"
-                ? [input.sortDir === "desc" ? desc(sql`LENGTH(${mailMails.textPlain}) + LENGTH(${mailMails.textHtml})`) : asc(sql`LENGTH(${mailMails.textPlain}) + LENGTH(${mailMails.textHtml})`)]
-                : input.sortDir === "asc"
-                  ? [asc(mailMails.datum), asc(mailMails.id)]
-                  : [desc(mailMails.datum), desc(mailMails.id)]),
+          ...(input.sortBy === "absender"
+            ? [input.sortDir === "desc" ? desc(mailMails.absenderAdresse) : asc(mailMails.absenderAdresse), desc(mailMails.datum), desc(mailMails.id)]
+            : input.sortBy === "groesse"
+              ? [input.sortDir === "desc" ? desc(sql`LENGTH(${mailMails.textPlain}) + LENGTH(${mailMails.textHtml})`) : asc(sql`LENGTH(${mailMails.textPlain}) + LENGTH(${mailMails.textHtml})`), desc(mailMails.datum), desc(mailMails.id)]
+              : input.sortDir === "asc"
+                ? [asc(mailMails.datum), asc(mailMails.id)]
+                : [desc(mailMails.datum), desc(mailMails.id)]),
         )
         .limit(PRO_SEITE)
         .offset((seite - 1) * PRO_SEITE);
@@ -887,24 +889,24 @@ export const mailPostfachRouter = createRouter({
     }),
 });
 
-/** Suchtreffer für gesendete Entwürfe (v1.22.7): Operatoren-Teilmenge (to/betreff/text)
+/** Suchtreffer für gesendete Entwürfe: Operatoren-Teilmenge (to/betreff/text)
  *  + Freitext über Empfänger, Betreff, Inhalt und Anhang-Namen (UND-Verknüpfung). */
 function suchTreffer(
   e: { empfaenger: string | null; betreff: string | null; text: string | null; anhaenge: string | null },
   q: string,
 ): boolean {
-  const werte = [e.empfaenger, e.betreff, e.text, e.anhaenge].map((x) => (x ?? "").toLowerCase());
-  return q.toLowerCase().split(/\s+/).every((token) => {
+  return q.trim().split(/\s+/).every((token) => {
     const m = token.match(/^(to|betreff|subject|text):(.+)$/i);
     if (m) {
-      const [, feld, wert] = m;
-      if (feld === "to") return werte[0].includes(wert);
-      if (feld === "betreff" || feld === "subject") return werte[1].includes(wert);
-      if (feld === "text") return werte[2].includes(wert) || werte[3].includes(wert);
+      const feld = m[1].toLowerCase();
+      const wert = m[2];
+      if (feld === "to") return mailFreitextEnthalten([e.empfaenger], wert);
+      if (feld === "betreff" || feld === "subject") return mailFreitextEnthalten([e.betreff], wert);
+      if (feld === "text") return mailFreitextEnthalten([e.text, e.anhaenge], wert);
     }
     if (/^has:attachment$/i.test(token)) return Boolean(e.anhaenge && e.anhaenge !== "[]" && e.anhaenge !== "null");
     if (/^is:/i.test(token)) return true;
     if (/^(from|before|after):/i.test(token)) return true; // bei Entwürfen nicht einschränkend
-    return werte.some((w) => w.includes(token));
+    return mailFreitextEnthalten([e.empfaenger, e.betreff, e.text, e.anhaenge], token);
   });
 }
