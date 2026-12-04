@@ -2,6 +2,12 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/de/) · Versionierung: SemVer.
 
+## [1.23.1] — 2026-12-04
+
+### Behoben
+
+- **PDF-Export aller Berichte:** Der Berichtsrenderer übergibt die mitgelieferte DejaVu-Schrift jetzt bereits im PDFKit-Konstruktor. Dadurch sucht PDFKit im Produktionsbundle nicht mehr vorzeitig nach der von esbuild nicht enthaltenen `dist/data/Helvetica.afm` (`ENOENT`). Der Fix gilt für die Berichtszentrale, Kanzlei-/Paketexporte und die Agent-API; ein gebündelter Produktions-Smoke erzeugt nachweislich ein PDF ohne diese AFM-Datei.
+
 ## [1.23.0] — 2026-12-04
 
 ### Gemeinsamer Kontaktstamm (Bus #236)

@@ -22,7 +22,15 @@ function fmtZelle(v: string | number | null, rechts: boolean): string {
 export async function renderBerichtPdf(b: Bericht): Promise<Buffer> {
   const firma = await ladeFirmaLive().catch(() => ({ name: "" }) as { name?: string });
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: "A4", margin: MARGIN, info: { Title: `${b.titel} — PraxiOS ReWaWi` } });
+    const doc = new PDFDocument({
+      size: "A4",
+      margin: MARGIN,
+      // Bereits im Konstruktor die mitgelieferte Projektschrift verwenden.
+      // Ohne font initialisiert PDFKit sofort Helvetica aus dist/data/*.afm;
+      // diese Standard-AFM-Dateien werden von esbuild nicht mitgebündelt.
+      font: FONT_REGULAR(),
+      info: { Title: `${b.titel} — PraxiOS ReWaWi` },
+    });
     const chunks: Buffer[] = [];
     doc.on("data", (c) => chunks.push(c));
     doc.on("end", () => resolve(Buffer.concat(chunks)));
