@@ -861,6 +861,7 @@ app.post("/rechnung/:id/versenden", async (c) => {
   const { ladeRechnungsBeleg } = await import("./pdfBelege");
   const { renderBelegPdf } = await import("./pdf");
   const { ladeSmtp } = await import("./lib/smtp");
+  const { archiviereGesendeteMail } = await import("./lib/mailVersand");
   const { ladeDesign, ladeFirmaLive } = await import("./pdfBelege");
   const { mailLog } = await import("@db/schema");
 
@@ -872,22 +873,33 @@ app.post("/rechnung/:id/versenden", async (c) => {
 
   let erfolg = true;
   let fehler: string | null = null;
+  let messageId: string | undefined;
+  const mailDaten = {
+    from: `"${absender}" <${(await ladeFirmaLive()).email ?? absender}>`,
+    to: empfaenger,
+    subject: betreff,
+    text,
+    attachments: [{ filename: `Rechnung ${dateiname}.pdf`, content: pdf, contentType: "application/pdf" }],
+  };
   try {
-    await transporter.sendMail({
-      from: `"${absender}" <${(await ladeFirmaLive()).email ?? absender}>`,
-      to: empfaenger,
-      subject: betreff,
-      text,
-      attachments: [{ filename: `Rechnung ${dateiname}.pdf`, content: pdf, contentType: "application/pdf" }],
-    });
+    const gesendet = await transporter.sendMail(mailDaten);
+    messageId = gesendet.messageId;
   } catch (e) {
     erfolg = false;
     fehler = e instanceof Error ? e.message : String(e);
   }
+  if (erfolg) {
+    const ablage = await archiviereGesendeteMail({
+      mailDaten,
+      messageId,
+      anhaenge: [{ dateiname: `Rechnung ${dateiname}.pdf`, base64: pdf.toString("base64"), mime: "application/pdf" }],
+    });
+    if (ablage.warnung) fehler = ablage.warnung;
+  }
   await db.insert(mailLog).values({ belegArt: "invoice", belegId: id, empfaenger, betreff, erfolg, fehler });
   await audit("rechnung_versendet", { id, empfaenger, erfolg, fehler });
   if (!erfolg) return c.json({ fehler: `Versand fehlgeschlagen: ${fehler}` }, 502);
-  return c.json({ ok: true, empfaenger });
+  return c.json({ ok: true, empfaenger, warnung: fehler ?? null });
 });
 
 // ── Kategorien (Kontierung/DATEV) ──────────────────────────────────────────
@@ -2416,9 +2428,11 @@ app.post("/mail-entwurf/:id/senden", async (c) => {
     mitSignatur: true,
   });
   if (!r.ok) return c.json({ ok: false, fehler: `Versand fehlgeschlagen: ${r.fehler}` }, 502);
-  await db.delete(mailEntwuerfe).where(eq(mailEntwuerfe.id, id));
-  await audit("mail_entwurf_gesendet", { id, empfaenger, via: erlaubnis.via });
-  return c.json({ ok: true, via: erlaubnis.via, gesendetAn: empfaenger });
+  await db.update(mailEntwuerfe)
+    .set({ status: "gesendet", versandFehler: r.fehler ?? null, geplantesSendenAm: null })
+    .where(eq(mailEntwuerfe.id, id));
+  await audit("mail_entwurf_gesendet", { id, empfaenger, via: erlaubnis.via, ablageWarnung: r.fehler ?? null });
+  return c.json({ ok: true, via: erlaubnis.via, gesendetAn: empfaenger, warnung: r.fehler ?? null });
 });
 
 /** Aus einer vorhandenen Mail einen Antwort-/Weiterleiten-Entwurf bauen (Anhänge optional mitnehmen). */

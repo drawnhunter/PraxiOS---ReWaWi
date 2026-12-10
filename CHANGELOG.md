@@ -2,6 +2,17 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/de/) · Versionierung: SemVer.
 
+## [1.23.3] — 2026-12-10
+
+### Behoben — Firmen-SMTP und providerseitige Gesendet-Ablage (Bus #260)
+
+- **Kein stilles Überspringen mehr:** `versendeMail()` archiviert jetzt auch ohne explizite `kontoId`. Das IMAP-Konto wird über Standard-Absenderkonto oder eindeutige Zuordnung von Firmen-E-Mail/SMTP-Benutzer/Absender aufgelöst. Der bisherige Guard `ok && e.kontoId` ließ Firmen-SMTP vollständig ohne IMAP-Append.
+- **Gemeinsame Archivierung für alle Versandwege:** Postfach, Queue, Abwesenheitsnotizen, normale Belegversendungen und direkter Agenten-Rechnungsversand verwenden dieselbe Funktion `archiviereGesendeteMail`.
+- **Fehler werden sichtbar statt still:** Fehlendes Konto/IMAP-Passwort wirft einen Ablagefehler. Append-Probleme und fehlende Kontozuordnung werden als Warnung protokolliert; die lokale Rückfallsicherung bleibt erhalten. SMTP-Erfolg und Archivierungserfolg sind getrennt, damit keine automatischen Doppelversendungen entstehen.
+- **Special-Use-konsistent:** Die lokale Kopie landet in demselben Gesendet-Ordner, der auch für den tatsächlichen IMAP-Append verwendet wird.
+- **Agenten-Entwürfe bleiben erhalten:** Direkt versendete Agent-Entwürfe werden nicht mehr hart gelöscht, sondern wie bei der Queue als `status=gesendet` mit Inhalt/Anhängen behalten. Versandantworten enthalten optional `warnung`; die Agent-Doku ist aktualisiert.
+- **Tests:** Kontozuordnung, Append ohne kontoId, fehlende Zuordnung und lokale Sicherung bei Append-Fehler sind durch neue Regressionen abgedeckt.
+
 ## [1.23.2] — 2026-12-04
 
 ### Behoben — Mail-Suche und Weiterleiten

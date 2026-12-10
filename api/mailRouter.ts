@@ -8,6 +8,7 @@ import { mailLog, invoices, offers, creditNotes } from "@db/schema";
 import { kundeFinden, kundeSpeichern, listeKunden } from "./lib/kontaktstamm";
 import { eq, desc } from "drizzle-orm";
 import { ladeSmtp } from "./lib/smtp";
+import { archiviereGesendeteMail } from "./lib/mailVersand";
 import { renderBelegPdf } from "./pdf";
 import {
   ladeRechnungsBeleg,
@@ -205,17 +206,33 @@ export const mailRouter = createRouter({
       const { transporter, absender } = await ladeSmtp();
       let erfolg = true;
       let fehler: string | null = null;
+      let messageId: string | undefined;
+      const mailDaten = {
+        from: `"${absender}" <${(await ladeFirmaLive()).email ?? absender}>`,
+        to: input.empfaenger,
+        subject: input.betreff,
+        text: input.text,
+        attachments: anhaenge,
+      };
       try {
-        await transporter.sendMail({
-          from: `"${absender}" <${(await ladeFirmaLive()).email ?? absender}>`,
-          to: input.empfaenger,
-          subject: input.betreff,
-          text: input.text,
-          attachments: anhaenge,
-        });
+        const gesendet = await transporter.sendMail(mailDaten);
+        messageId = gesendet.messageId;
       } catch (e) {
         erfolg = false;
         fehler = e instanceof Error ? e.message : String(e);
+      }
+
+      if (erfolg) {
+        const ablage = await archiviereGesendeteMail({
+          mailDaten,
+          messageId,
+          anhaenge: anhaenge.map((a) => ({
+            dateiname: a.filename,
+            base64: a.content.toString("base64"),
+            mime: a.contentType ?? "application/octet-stream",
+          })),
+        });
+        if (ablage.warnung) fehler = ablage.warnung;
       }
 
       await db.insert(mailLog).values({

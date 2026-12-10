@@ -57,7 +57,7 @@ export async function sendeEntwurf(id: number): Promise<{ ok: boolean; fehler?: 
     // sichtbar (Sidebar „Gesendet"), statt nur noch beim Empfänger zu existieren.
     await db
       .update(mailEntwuerfe)
-      .set({ status: "gesendet", versandFehler: null, geplantesSendenAm: null })
+      .set({ status: "gesendet", versandFehler: r.fehler ?? null, geplantesSendenAm: null })
       .where(eq(mailEntwuerfe.id, id));
     return { ok: true };
   } catch (err) {

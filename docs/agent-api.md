@@ -173,7 +173,7 @@ Zahlungsstand explizit **korrigieren** (statt aufaddieren) — für Fälle wie `
 ### POST /rechnung/:id/versenden
 Rechnungs-PDF per Mail an den Kunden. **Autonomie-Gate:** vollautomatik ODER Token-Freigabeliste deckt den Empfänger (sonst 403 → Alternative: `GET /rechnung/:id/pdf` + `POST /mail/entwurf`). Nicht bei Entwürfen (409).
 **Body:** `{empfaenger?: string (Default: Kunden-E-Mail), betreff?, text?}`
-**Antwort:** `{ok: true, empfaenger}`
+**Antwort:** `{ok: true, empfaenger, warnung}`. `warnung` ist `null` oder beschreibt eine fehlgeschlagene IMAP-Gesendet-Ablage bei bereits erfolgreichem SMTP-Versand; sie ist kein Versandfehlschlag und darf keinen automatischen Retry auslösen. Die Ablage nutzt das explizite Konto, das Standard-Absenderkonto oder eine eindeutige Zuordnung der Absenderadresse.
 ```json
 {"betreff": "Ihre Rechnung 2026-0042", "text": "Anbei Ihre Rechnung als PDF."}
 ```
@@ -544,7 +544,7 @@ Entwurf aus dem Papierkorb zurückholen.
 
 ### POST /mail-entwurf/:id/senden
 Entwurf direkt senden (Gate: vollautomatik ODER Freigabeliste deckt alle Empfänger — sonst 403, Entwurf bleibt). **Seit v1.21.7 bleibt der Entwurf als `status=gesendet` mit komplettem Inhalt + Anhängen als Versand-Beleg erhalten** (kein Datenverlust mehr, auch wenn die IMAP-Gesendet-Ablage scheitert). Zusätzlich liegt die Mail per IMAP-Append im Gesendet-Ordner.
-**Antwort:** `{ok: true, via, gesendetAn: […]}`
+**Antwort:** `{ok: true, via, gesendetAn: […], warnung}`. `warnung` ist `null` oder beschreibt eine fehlgeschlagene Provider-Gesendet-Ablage bei bereits erfolgreichem SMTP-Versand. Der Entwurf bleibt auch in diesem Fall als `status=gesendet` erhalten; kein automatischer Retry nur wegen der Ablage-Warnung.
 
 ### GET /versand-log
 Letzte 200 Sendungen (Nachweis für Agenten-Versand).

@@ -3,6 +3,7 @@ import { getDb } from "../queries/connection";
 import { mailLog } from "@db/schema";
 import { sql } from "drizzle-orm";
 import { ladeFirmaLive } from "../pdfBelege";
+import { gesendetKontoIdErmitteln } from "./gesendetKonto";
 
 /** Wandelt Text ohne Block-Tags in saubere <p>-Absätze (Doppel-Newline = Absatz, einfache = <br>). */
 function normalisiereHtml(html: string): string {
@@ -35,6 +36,53 @@ export interface VersandEingabe {
   inReplyTo?: string | null;
   references?: string | null;
   mitSignatur?: boolean;
+}
+
+export interface GesendetAblageEingabe {
+  kontoId?: number;
+  mailDaten: Record<string, unknown>;
+  messageId?: string;
+  anhaenge: { dateiname: string; base64: string; mime: string }[];
+}
+
+export interface GesendetAblageAbhaengigkeiten {
+  kontoIdAufloesen?: () => Promise<number | null>;
+  append?: (kontoId: number, mailDaten: Record<string, unknown>, messageId: string | undefined, anhaenge: GesendetAblageEingabe["anhaenge"]) => Promise<void>;
+  lokalSichern?: (kontoId: number, mailDaten: Record<string, unknown>, messageId: string | undefined, anhaenge: GesendetAblageEingabe["anhaenge"], fehler: string) => Promise<void>;
+}
+
+/**
+ * Einheitliche Gesendet-Ablage für Postfach, Belege und Agent-API.
+ * Löst Firmen-SMTP über Standardkonto/Absender auf und sichert bei Append-Fehler
+ * lokal. Die Rückgabe ist eine Warnung, kein SMTP-Fehlschlag — kein Auto-Retry.
+ */
+export async function archiviereGesendeteMail(
+  e: GesendetAblageEingabe,
+  deps: GesendetAblageAbhaengigkeiten = {},
+): Promise<{ kontoId: number | null; warnung?: string }> {
+  const kontoId = e.kontoId ?? await (deps.kontoIdAufloesen?.() ?? gesendetKontoIdErmitteln());
+  if (!kontoId) {
+    return {
+      kontoId: null,
+      warnung: "SMTP erfolgreich, aber kein IMAP-Konto für die Gesendet-Ablage zugeordnet. Bitte Standard-Absenderkonto oder passendes Mailkonto wählen.",
+    };
+  }
+  const append = deps.append ?? legeInGesendetAb;
+  const lokal = deps.lokalSichern ?? gesendetLokalSichern;
+  try {
+    await append(kontoId, e.mailDaten, e.messageId, e.anhaenge);
+    return { kontoId };
+  } catch (err) {
+    const fehlerText = err instanceof Error ? err.message : String(err);
+    console.error(`[mail] Gesendet-Ablage fehlgeschlagen — sichere lokal ab: ${fehlerText}`);
+    try {
+      await lokal(kontoId, e.mailDaten, e.messageId, e.anhaenge, fehlerText);
+      return { kontoId, warnung: `Provider-Gesendet-Ablage fehlgeschlagen; lokale Rückfallsicherung aktiv: ${fehlerText}` };
+    } catch (err2) {
+      const lokalFehler = err2 instanceof Error ? err2.message : String(err2);
+      return { kontoId, warnung: `Provider-Gesendet-Ablage und lokale Sicherung fehlgeschlagen: ${fehlerText} / ${lokalFehler}` };
+    }
+  }
 }
 
 /** Sendet eine Mail — kontobezogen (kontoId) oder Firmen-SMTP (Signatur optional). */
@@ -122,22 +170,17 @@ export async function versendeMail(e: VersandEingabe & { kontoId?: number }): Pr
     fehler = err instanceof Error ? err.message : String(err);
   }
 
-  // Gesendet-Ablage: per IMAP in den Gesendet-Ordner des Kontos appenden
-  // (viele Provider machen das NICHT selbst — sonst bleibt „Gesendet" leer).
-  // v1.22.4 (#213): APPEND-Fehler darf NIE still sein — lokale Rückfallsicherung
-  // mit sichtbarer Markierung statt nur console.error.
-  if (ok && e.kontoId) {
-    try {
-      await legeInGesendetAb(e.kontoId, mailDaten, messageId, e.anhaenge ?? []);
-    } catch (err) {
-      const fehlerText = err instanceof Error ? err.message : String(err);
-      console.error(`[mail] Gesendet-Ablage fehlgeschlagen — sichere lokal ab: ${fehlerText}`);
-      try {
-        await gesendetLokalSichern(e.kontoId as number, mailDaten, messageId, e.anhaenge ?? [], fehlerText);
-      } catch (err2) {
-        console.error(`[mail] Auch lokale Gesendet-Sicherung fehlgeschlagen: ${err2 instanceof Error ? err2.message : err2}`);
-      }
-    }
+  // Gesendet-Ablage: kontobezogen ODER Firmen-SMTP über Standardkonto/
+  // eindeutige Absenderzuordnung. Append-Fehler bleiben als Warnung sichtbar.
+  let ablageWarnung: string | undefined;
+  if (ok) {
+    const ablage = await archiviereGesendeteMail({
+      kontoId: e.kontoId,
+      mailDaten,
+      messageId,
+      anhaenge: e.anhaenge ?? [],
+    });
+    ablageWarnung = ablage.warnung;
   }
 
   await getDb().insert(mailLog).values({
@@ -146,10 +189,10 @@ export async function versendeMail(e: VersandEingabe & { kontoId?: number }): Pr
     empfaenger: `${kontoName} → ${empfaengerListe.join(", ")}`,
     betreff: e.betreff,
     erfolg: ok,
-    fehler: fehler ?? null,
+    fehler: fehler ?? ablageWarnung ?? null,
   });
 
-  return { ok, fehler };
+  return { ok, fehler: fehler ?? ablageWarnung };
 }
 
 /** MIME-Rohmessage bauen (nodemailer MailComposer steckt in der Dependency). */
@@ -177,9 +220,9 @@ async function legeInGesendetAb(
   const { entschluesseln } = await import("./secrets");
   const db = getDb();
   const konto = await db.query.emailKonten.findFirst({ where: eq(emailKonten.id, kontoId) });
-  if (!konto) return;
+  if (!konto) throw new Error(`IMAP-Konto #${kontoId} nicht gefunden.`);
   const passwort = entschluesseln(konto.passwortEnc);
-  if (!passwort) return;
+  if (!passwort) throw new Error(`IMAP-Passwort des Kontos „${konto.name}“ nicht lesbar.`);
 
   // Gesendet-Ordner finden (Bekannte aus ordner_liste, sonst übliche Namen)
   const liste: string[] = konto.ordnerListe ? (JSON.parse(konto.ordnerListe) as string[]) : [];
@@ -196,23 +239,23 @@ async function legeInGesendetAb(
     logger: false, socketTimeout: 25000, greetingTimeout: 12000,
   });
   let uid: number | null = null;
+  let zielOrdner = treffer;
   try {
     await client.connect();
     // v1.22.4 (#213): Special-Use-Ordner bevorzugen + 1 Retry mit Backoff
-    let ordner = treffer;
     try {
       const boxen = await client.list();
       const spezial = boxen.find((b) => b.specialUse && /sent|gesendet/i.test(b.path));
-      if (spezial) ordner = spezial.path;
+      if (spezial) zielOrdner = spezial.path;
       else {
         const exakt = boxen.find((b) => /^gesendet$/i.test(b.path)) ?? boxen.find((b) => /gesendete objekte/i.test(b.path));
-        if (exakt) ordner = exakt.path;
+        if (exakt) zielOrdner = exakt.path;
       }
     } catch { /* Liste optional — Namenspräferenz reicht */ }
     let res: unknown = null;
     for (let versuch = 1; versuch <= 2; versuch++) {
       try {
-        res = await client.append(ordner, roh, ["\\Seen"]);
+        res = await client.append(zielOrdner, roh, ["\\Seen"]);
         break;
       } catch (e) {
         if (versuch === 2) throw e;
@@ -232,7 +275,7 @@ async function legeInGesendetAb(
     const vonMatch = vonAdresse.match(/^"?([^"<]+)"?\s*<([^>]+)>$/);
     await db.insert(mailMails).values({
       kontoId,
-      ordner: treffer,
+      ordner: zielOrdner,
       uid,
       messageId: messageId ?? null,
       betreff: String(mailDaten.subject ?? ""),

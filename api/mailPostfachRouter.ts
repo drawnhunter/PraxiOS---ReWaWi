@@ -461,7 +461,7 @@ export const mailPostfachRouter = createRouter({
       const { versendeMail } = await import("./lib/mailVersand");
       const r = await versendeMail(input);
       if (!r.ok) throw new Error(`Versand fehlgeschlagen: ${r.fehler}`);
-      return { ok: true };
+      return { ok: true, warnung: r.fehler ?? null };
     }),
 
   /** Empfänger-Vorschlaege (Kunden + bisherige Korrespondenten). */
