@@ -58,10 +58,12 @@ const leeresFormular: FormState = {
 export default function Customers() {
   const [suche, setSuche] = useState("");
   const [dialogOffen, setDialogOffen] = useState(false);
+  const [duplikateOffen, setDuplikateOffen] = useState(false);
   const [form, setForm] = useState<FormState>(leeresFormular);
 
   const utils = trpc.useUtils();
   const liste = trpc.customers.list.useQuery({ suche: suche || undefined });
+  const duplikate = trpc.customers.duplikate.useQuery(undefined, { enabled: duplikateOffen });
   const sort = useSortierung<NonNullable<typeof liste.data>[number]>("name");
   const zeilen = sort.sortiere(liste.data ?? [], (k, key) =>
     key === "name" ? k.name : key === "ort" ? k.ort : key === "plz" ? k.plz : null,
@@ -132,14 +134,15 @@ export default function Customers() {
           <CsvButton
             dateiname="kunden.csv"
             zeilen={[
-              ["Name", "Zusatz", "Straße", "PLZ", "Ort", "Land", "E-Mail", "Telefon", "USt-IdNr.", "Zahlungsziel (Tage)", "Archiviert"],
+              ["ID", "Name", "Zusatz", "Straße", "PLZ", "Ort", "Land", "E-Mail", "Telefon", "USt-IdNr.", "Zahlungsziel (Tage)", "Archiviert"],
               ...(liste.data ?? []).map((k) => [
-                k.name, k.zusatz, k.strasse, k.plz, k.ort, k.land, k.email, k.telefon,
+                k.id, k.name, k.zusatz, k.strasse, k.plz, k.ort, k.land, k.email, k.telefon,
                 k.ustIdNr, k.zahlungszielTage, k.archiviert ? "ja" : "nein",
               ]),
             ]}
           />
           <ImportDialog typ="kunden" onFertig={() => utils.customers.list.invalidate()} />
+          <Button variant="outline" onClick={() => setDuplikateOffen(true)}>Dubletten prüfen</Button>
           <Button
             onClick={() => {
               setForm(leeresFormular);
@@ -166,6 +169,7 @@ export default function Customers() {
           <table className="w-full min-w-[600px] text-sm">
           <thead>
             <tr className="border-b border-neutral-200 bg-neutral-50 text-left text-xs text-neutral-500">
+              <th className="px-4 py-2.5 font-medium">ID</th>
               <th className="cursor-pointer select-none px-4 py-2.5 font-medium" onClick={() => sort.umschalten("name")}>Name<sort.KopfIcon k="name" /></th>
               <th className="px-4 py-2.5 font-medium">Adresse</th>
               <th className="px-4 py-2.5 font-medium">Kontakt</th>
@@ -175,13 +179,14 @@ export default function Customers() {
           <tbody>
             {zeilen.length === 0 && (
               <tr>
-                <td colSpan={4} className="px-4 py-8 text-center text-neutral-400">
+                <td colSpan={5} className="px-4 py-8 text-center text-neutral-400">
                   Keine Kunden gefunden.
                 </td>
               </tr>
             )}
             {zeilen.map((k) => (
               <tr key={k.id} className="border-b border-neutral-100 last:border-0">
+                <td className="px-4 py-2.5 font-mono text-xs text-neutral-500">#{k.id}</td>
                 <td className="px-4 py-2.5">
                   <div className="font-medium text-neutral-900">
                     {k.name} {k.archiviert && <Badge variant="secondary">archiviert</Badge>}
@@ -219,6 +224,13 @@ export default function Customers() {
           <DialogHeader>
             <DialogTitle>{form.id ? "Kunde bearbeiten" : "Neuer Kunde"}</DialogTitle>
           </DialogHeader>
+          {form.id && (
+            <div className="rounded-md bg-neutral-50 p-3">
+              <Label htmlFor="kunden-id">Kunden-ID (read-only)</Label>
+              <Input id="kunden-id" value={String(form.id)} readOnly disabled className="mt-1 font-mono" />
+              <p className="mt-1 text-xs text-neutral-400">Diese ID bleibt für API-Zuordnung und Bestandsbelege stabil.</p>
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="col-span-2">
               <Label>Name *</Label>
@@ -331,6 +343,34 @@ export default function Customers() {
               Speichern
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={duplikateOffen} onOpenChange={setDuplikateOffen}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader><DialogTitle>Duplikatskandidaten im Kundenstamm</DialogTitle></DialogHeader>
+          <p className="text-xs text-neutral-500">
+            Read-only Prüfung nach normalisierter E-Mail und Name + PLZ. Es werden keine IDs, Belege oder Kontakte automatisch zusammengeführt.
+          </p>
+          {duplikate.isLoading && <p className="text-sm text-neutral-400">Prüfe …</p>}
+          {(duplikate.data ?? []).length === 0 && !duplikate.isLoading && (
+            <p className="rounded-md bg-green-50 p-3 text-sm text-green-700">Keine Duplikatskandidaten gefunden.</p>
+          )}
+          <div className="max-h-[60vh] space-y-3 overflow-y-auto">
+            {(duplikate.data ?? []).map((g, i) => (
+              <div key={i} className="rounded-md border border-amber-200 bg-amber-50/50 p-3">
+                <div className="mb-2 text-xs font-medium text-amber-800">Kriterium: {g.grund}</div>
+                {g.kunden.map((k) => (
+                  <div key={k.id} className="flex flex-wrap items-center gap-2 py-1 text-sm">
+                    <Badge variant="outline">#{k.id}</Badge>
+                    <span className="font-medium">{k.name}</span>
+                    <span className="text-xs text-neutral-500">{k.plz} {k.ort}{k.email ? ` · ${k.email}` : ""}</span>
+                    {k.archiviert && <Badge variant="secondary">archiviert</Badge>}
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+          <DialogFooter><Button variant="outline" onClick={() => setDuplikateOffen(false)}>Schließen</Button></DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

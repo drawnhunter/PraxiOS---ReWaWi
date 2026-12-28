@@ -5,7 +5,7 @@ Vollständige Endpunkt-Referenz der REST-API für externe Agenten (Kimi Claw).
 - **Basis:** `https://<host>/api/agent`
 - **Auth:** `Authorization: Bearer ax_…` (Token aus Einstellungen → Agent-API; Klartext nur einmalig bei der Anlage sichtbar)
 - **Fehler:** `{"ok": false, "fehler": "Klartext"}` mit HTTP-Status 400/401/403/404/409/422/502
-- **DSGVO:** Namen erscheinen pseudonymisiert (K-/L-Nummern), Bank-Gegenstellen maskiert; im Pseudonym-Modus nur Ort auf Stadtebene, keine Straße/E-Mail.
+- **DSGVO:** Standardmäßig erscheinen Namen pseudonymisiert (K-/L-Nummern) und Bank-Gegenstellen maskiert. Seit v1.24.0 ist das pro Token einstellbar (Instanz-Standard/Pseudonyme/Klartext). Stabile IDs bleiben immer sichtbar; im Pseudonym-Modus nur Ort auf Stadtebene, keine Straße/E-Mail.
 - **Konventionen:** `*` = Pflichtfeld · Datumsformat `JJJJ-MM-TT` · Beträge in EUR als Zahl (`1234.56`) · `:id` = numerische ID (nicht Nummer, Ausnahmen stehen dabei).
 - **Audit:** Jede Schreib-Aktion wird in `agent_log` protokolliert (Einstellungen → Agent-API, oder `GET /audit-log`).
 - **Alias-Regel:** Wo Aliase existieren (`/bankbuchungen/import`, `/eingangsrechnung(en)`, `/export/datev`), liefern beide Pfade dasselbe — 404 heißt: Instanz läuft noch auf altem Stand.
@@ -86,6 +86,10 @@ Rechnungs-PDF als base64 — dasselbe GoBD-PDF wie der UI-Download. Entwürfe �
 ### GET /rechnung/:id/zahlungen
 Zugeordnete Bankbuchungen einer Rechnung + `differenzManuell` (≠ 0 heißt: Betrag wurde manuell ohne Bankzuordnung gebucht).
 **Antwort:** `{rechnungId, nummer, brutto, bezahltBetrag, bezahltAm, summeZuordnungen, differenzManuell, hinweis, zahlungen: [{transaktionId, datum, betrag, zugeordneterBetrag, zugeordnetAm, name, konto, status}]}`
+
+### POST /bankbuchung/:id/verknuepfen
+Verknüpft eine offene Bankbuchung mit einer bereits vollständig bezahlten Ausgangsrechnung oder einem vollständig bezahlten Eingangsbeleg — ohne Zahlung, Zahlungsdatum oder Zielinhalt zu verändern. Body: `{rechnungId}` (alternativ `nummer`) ODER `{eingangsrechnungId}`. `Idempotenz-Key` wird unterstützt; derselbe neutrale Endzustand liefert `bereitsVerknuepft:true` ohne erneute Mutation/Audit.
+**Antwort:** `{ok:true, modus:"nur_verknuepfen", transaktionId, typ, rechnungId?/eingangsrechnungId?, zugeordneterBetrag, bezahltBetragUnveraendert:true, bereitsVerknuepft}`. Der zugeordnete Betrag ist der absolute Bankbetrag. Bank-/Manuellanteile werden verschoben, `bezahltBetrag` bleibt unverändert. Ein späteres Lösen dieses neutralen Links verändert ebenfalls keinen Zahlungsstand.
 
 ### GET /kunde/:id/rechnungen
 ALLE Rechnungen eines Kunden (max. 200, neueste zuerst).
@@ -714,7 +718,8 @@ Echtzeit statt Polling: POST JSON an die URL bei Ereignis (5 s Timeout, Fehlerz�
 
 ## Autonomie-Stufen (Einstellungen → Agent-API)
 - `vorschlag` (Standard): Lesen + Entwürfe/Aufgaben/Kategorien/Belege — **Mail-Entwürfe gehen immer** (der Mensch sendet).
-- `vollautomatik`: zusätzlich Direktversand (Rechnungen, Mails).
+- `vollautomatik`: zusätzlich Direktversand (Rechnungen, Mails) und Finalisierung. Seit v1.24.0 kann dies pro Token zusätzlich zur bisherigen Instanz-Einstellung freigegeben werden; die Instanz bleibt als kompatibler Fallback erhalten.
+- **Pseudonymisierung pro Token** (v1.24.0): `Instanz-Standard`, `Pseudonyme` oder `Klartext`. `Instanz-Standard` erbt `company_settings.agent_pseudonym`; die Token-Auswahl überschreibt ihn nur für diesen Request. IDs bleiben immer sichtbar, auch wenn Namen und Adressen maskiert sind. Der gemeinsame Kontakt-Cache enthält kein tokenübergreifendes Aktiv-Flag mehr.
 - **Feinjustage pro Token** (ab 1.17): Token-Feld `freigabeEmpfaenger` (JSON-Array mit Adressen oder `@domain`) erlaubt Direktversand an genau diese Empfänger auch in Stufe `vorschlag` — Routinepost direkt, Sensibles bleibt Entwurf. Nachweis: `GET /versand-log` + `GET /audit-log`.
 
 ---
@@ -766,7 +771,7 @@ Die API ist darauf ausgelegt, Kontext klein zu halten. Nutze sie so:
 5. **Berichte statt Rohdaten**: `GET /berichte/:id` (fertig aggregiert) statt alle Rechnungen/Buchungen selbst zu summieren. PDF/CSV nur bei echtem Bedarf.
 6. **Pseudonym-Listen statt Detail-Kaskaden**: `/kunde/nach-email` (ID holen) → gezielte Folgeabfragen — nicht `/kunden` komplett + `/rechnung/:id` für alle.
 7. **Keine Re-Fetches**: `docs/agent-api.md` und `/berichte/katalog` ändern sich selten — cachen pro Session statt wiederholt ziehen.
-8. **Schreiben mit Idempotenz**: `Idempotenz-Key`-Header statt Retry-Schleifen — ein Timeout kostet sonst doppelt Tokens UND Aktionen.
+8. **Schreiben mit Idempotenz**: `Idempotenz-Key`-Header statt Retry-Schleifen — ein Timeout kostet sonst doppelt Tokens UND Aktionen. Seit v1.24.0 ist der Replay-Scope durch Token, Endpunkt, Body und aktuellen Pseudonym-Modus getrennt; ein Klartext-Replay kann nicht auf ein anderes Token oder einen Pseudonym-Modus übergreifen.
 
 > Hintergrund (Studie „SoL-Pi", Nvidia 2026): Die größten Token-Einsparungen entstehen nicht am Modell, sondern am Harness — Kontext kompakt halten, lange Tool-Ausgaben archivieren statt wiederholen, Schritte bündeln. Diese Endpunkte sind genau dafür gebaut.
 

@@ -2,6 +2,21 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/de/) · Versionierung: SemVer.
 
+## [1.24.0] — 2026-12-28
+
+### Neu / Behoben (Bus #266–#270)
+
+- **#268 — Token-spezifische Agent-Sicherheit:** Pro Token ist Pseudonymisierung als `Instanz-Standard`, `Pseudonyme` oder `Klartext` wählbar; Vollautomatik ist additiv pro Token aktivierbar und die bisherige Instanz-Einstellung bleibt als Fallback erhalten. Die Pseudonym-Karte cached nur gemeinsame Stammdaten und ergänzt den Modus pro Request. Kontaktliste, Extraktionsvorschau und Finalisierung folgen denselben Regeln; stabile IDs bleiben immer sichtbar.
+- **#268 — Sicherer Empfängerwechsel:** Die Auswahl im Entwurfseditor ändert jetzt `customerId` plus Adress-Snapshot. Frei editierbare Entkopplung des Namens entfällt; die API prüft die neue ID und den passenden Stamm-Namen. Dadurch wird weder eine Rechnung beim alten Kunden belassen noch dessen Profil mit einem anderen Empfänger überschrieben.
+- **#268 — Dubletten read-only prüfbar:** Kundenverwaltung zeigt Kandidaten nach normalisierter E-Mail und Name+PLZ mit tatsächlichen Kunden-IDs. Keine automatische Zusammenführung oder ID-Migration ohne gesonderte Referenzprüfung.
+- **#270 — Kunden-ID sichtbar:** Tabelle, CSV und Bearbeiten-Dialog zeigen die reale `kundenId` read-only — nicht `kontaktId` oder Debitornummer.
+- **#269 — Exaktes Fälligkeitsdatum:** Anlege-Dialog und Entwurfseditor besitzen einen Datumspicker. Leer/ohne Auswahl bleibt Kundenzahlungsziel oder Firmenstandard erhalten; ein exaktes Datum hat Vorrang und wird von `createDraft` validiert.
+- **#266 — Banklink ohne Doppelzahlung:** Neuer Endpunkt `POST /api/agent/bankbuchung/:id/verknuepfen` für bereits vollständig bezahlte Ziele. Transaktional, vorzeichen-/betragsgeprüft, mit Idempotenz-Anker und Audit nur bei echter Mutation. Der absolute Bankbetrag wird verlinkt, Bank-/Manuellanteile verschoben, `bezahltBetrag` bleibt unverändert. Das neue `zahlungsneutral`-Flag verhindert eine falsche Betragsänderung beim späteren Reversal; die UI unterscheidet den Löschdialog entsprechend.
+
+### Verifikation
+
+- TypeScript strict, 84/84 Vitest-Tests, Produktionsbuild und Boot-Check. Browser-Klickflüsse für exaktes Datum, Kunden-ID, Dubletten und beide Token-Mutationen. Mehrere unabhängige Diff-Reviews einschließlich Locking-, Datenschutz-, Idempotenz-, Cache- und Reversal-Nachprüfung; zuletzt keine Blocker.
+
 ## [1.23.3] — 2026-12-10
 
 ### Behoben — Firmen-SMTP und providerseitige Gesendet-Ablage (Bus #260)

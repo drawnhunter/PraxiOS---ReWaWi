@@ -72,9 +72,11 @@ export default function BankZuordnung({ invoiceId }: { invoiceId: number }) {
                 <span className="ml-2 text-xs text-neutral-400">{x.kontoBezeichnung}</span>
               </div>
               <Button
-                variant="ghost" size="sm" title="Zuordnung lösen (Zahlung wird zurückgebucht)"
+                variant="ghost" size="sm" title={x.t.zahlungsneutral ? "Nur Verknüpfung lösen — Zahlungsstand bleibt unverändert" : "Zuordnung lösen (Zahlung wird zurückgebucht)"}
                 onClick={() =>
-                  confirm("Zuordnung lösen? Der bezahlte Betrag wird auf der Rechnung reduziert.") &&
+                  confirm(x.t.zahlungsneutral
+                    ? "Nur die Verknüpfung lösen? Der bezahlte Betrag bleibt unverändert."
+                    : "Zuordnung lösen? Der bezahlte Betrag wird auf der Rechnung reduziert.") &&
                   loesen.mutate({ transaktionId: x.t.id })
                 }
               >

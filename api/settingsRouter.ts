@@ -107,7 +107,11 @@ export const settingsRouter = createRouter({
     return {
       autonomie: einstellungen?.agentAutonomie ?? "vorschlag",
       pseudonym: einstellungen?.agentPseudonym !== false,
-      tokens: tokens.map((t) => ({ id: t.id, name: t.name, aktiv: t.aktiv, letzteNutzung: t.letzteNutzung, createdAt: t.createdAt })),
+      tokens: tokens.map((t) => ({
+        id: t.id, name: t.name, aktiv: t.aktiv, letzteNutzung: t.letzteNutzung, createdAt: t.createdAt,
+        pseudonymisierung: t.pseudonymisierung, vollautomatik: t.vollautomatik,
+        freigabeEmpfaenger: t.freigabeEmpfaenger,
+      })),
       letzteAktionen: log,
     };
   }),
@@ -132,6 +136,25 @@ export const settingsRouter = createRouter({
       const { agentTokens } = await import("@db/schema");
       const { eq } = await import("drizzle-orm");
       await getDb().update(agentTokens).set({ aktiv: input.aktiv }).where(eq(agentTokens.id, input.id));
+      return { ok: true };
+    }),
+
+  agentTokenEinstellungen: adminQuery
+    .input(z.object({
+      id: z.number().int(),
+      pseudonymisierung: z.boolean().nullable().optional(),
+      vollautomatik: z.boolean().optional(),
+    }))
+    .mutation(async ({ input }) => {
+      const patch: Record<string, boolean | null> = {};
+      if (input.pseudonymisierung !== undefined) patch.pseudonymisierung = input.pseudonymisierung;
+      if (input.vollautomatik !== undefined) patch.vollautomatik = input.vollautomatik;
+      if (Object.keys(patch).length === 0) throw new Error("Keine Token-Einstellung übergeben.");
+      const { agentTokens } = await import("@db/schema");
+      const { eq } = await import("drizzle-orm");
+      await getDb().update(agentTokens).set(patch).where(eq(agentTokens.id, input.id));
+      const { pseudonymCacheLeeren } = await import("./lib/pseudonym");
+      pseudonymCacheLeeren();
       return { ok: true };
     }),
 

@@ -62,6 +62,7 @@ interface EditItem {
 }
 
 interface EditKopf {
+  customerId: number;
   rechnungsdatum: string;
   faelligkeitsdatum: string;
   leistungsdatum: string;
@@ -108,7 +109,7 @@ export default function InvoiceDetail() {
   const istEntwurf = r?.status === "entwurf";
   const waehrung = einstellungen.data?.waehrung ?? "€";
   const kunde = trpc.customers.get.useQuery(
-    { id: r?.customerId ?? 0 },
+    { id: kopf?.customerId ?? r?.customerId ?? 0 },
     { enabled: !!r },
   );
   const kundenUpdate = trpc.customers.update.useMutation();
@@ -121,6 +122,7 @@ export default function InvoiceDetail() {
     if (!r || kopf) return;
     versionRef.current = r.updatedAt ? String(r.updatedAt) : null;
     setKopf({
+      customerId: r.customerId,
       rechnungsdatum: r.rechnungsdatum,
       faelligkeitsdatum: r.faelligkeitsdatum,
       leistungsdatum: r.leistungsdatum ?? "",
@@ -214,7 +216,7 @@ export default function InvoiceDetail() {
     id: r.id,
     version: versionRef.current ?? undefined,
     kopf: {
-      customerId: r.customerId,
+      customerId: kopf.customerId,
       rechnungsdatum: kopf.rechnungsdatum,
       faelligkeitsdatum: kopf.faelligkeitsdatum,
       leistungsdatum: kopf.leistungsdatum || null,
@@ -325,7 +327,7 @@ export default function InvoiceDetail() {
     const p = (produkte.data ?? []).find((x) => x.id === Number(produktId));
     if (!p) return;
     let __PREIS__ = p.preisNetto;
-    const __PARTNER__ = r?.customerId;
+    const __PARTNER__ = kopf?.customerId ?? r?.customerId;
     if (__PARTNER__) {
       try {
         const r = await utils.client.products.preisFuer.query({
@@ -360,6 +362,7 @@ export default function InvoiceDetail() {
     if (!k) return;
     setKopf({
       ...kopf,
+      customerId: k.id,
       kundeName: k.name,
       kundeZusatz: k.zusatz ?? "",
       kundeStrasse: k.strasse,
@@ -557,10 +560,12 @@ export default function InvoiceDetail() {
             <div>
               <Label>Name</Label>
               {istEntwurf ? (
-                <Input
-                  value={kopf.kundeName}
-                  onChange={(e) => setKopf({ ...kopf, kundeName: e.target.value })}
-                />
+                <div>
+                  <Input value={kopf.kundeName} readOnly />
+                  <p className="mt-1 text-xs text-neutral-400">
+                    Empfänger oben aus dem Kundenstamm wählen; Namensänderungen selbst gehören in den Kundenstamm.
+                  </p>
+                </div>
               ) : (
                 <div className="mt-1 text-sm break-words">{r.kundeName}</div>
               )}
@@ -689,6 +694,20 @@ export default function InvoiceDetail() {
                 )}
               </div>
             </div>
+            {istEntwurf && (
+              <div>
+                <Label htmlFor="faellig-editor">Exaktes Fälligkeitsdatum</Label>
+                <Input
+                  id="faellig-editor"
+                  type="date"
+                  value={kopf.faelligkeitsdatum}
+                  onChange={(e) => setKopf({ ...kopf, faelligkeitsdatum: e.target.value })}
+                />
+                <p className="mt-1 text-xs text-neutral-400">
+                  Kombinierbar mit der Tage-Regel oben; die direkte Datumsauswahl überschreibt sie.
+                </p>
+              </div>
+            )}
             <div>
               <Label>Leistungsdatum / Zeitraum (optional)</Label>
               {istEntwurf ? (
@@ -836,11 +855,11 @@ export default function InvoiceDetail() {
                           }
                           onUebernehmen={async (p) => {
                             let preis: string | number | null = p.preisNetto;
-                            if (r?.customerId) {
+                            if (kopf?.customerId) {
                               try {
                                 const k = await utils.client.products.preisFuer.query({
                                   typ: "kunde",
-                                  partnerId: r.customerId,
+                                  partnerId: kopf.customerId,
                                   productId: p.id,
                                 });
                                 preis = k.preisNetto;

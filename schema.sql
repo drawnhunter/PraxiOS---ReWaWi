@@ -698,6 +698,7 @@ CREATE TABLE `bank_transaktionen` (
   `incoming_invoice_id` bigint unsigned DEFAULT NULL,
   `zugeordneter_betrag` decimal(14,2) DEFAULT NULL,
   `zugeordnet_am` timestamp NULL DEFAULT NULL,
+  `zahlungsneutral` tinyint(1) NOT NULL DEFAULT '0',
   `bemerkung` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),

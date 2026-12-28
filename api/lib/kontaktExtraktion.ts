@@ -63,5 +63,9 @@ export async function uebernehmeKandidaten(kandidaten: { email: string; name: st
     });
     neu++;
   }
+  if (neu > 0) {
+    const { pseudonymCacheLeeren } = await import("./pseudonym");
+    pseudonymCacheLeeren();
+  }
   return { neu, uebersprungen };
 }

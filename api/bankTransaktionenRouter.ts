@@ -17,6 +17,7 @@ import {
 } from "@db/schema";
 import { and, asc, desc, eq, gte, lte, isNull, or, sql } from "drizzle-orm";
 import { erstelleKontoauszugPdf } from "./pdfKontoauszug";
+import { istGleicheBankverknuepfung, planeVerknuepfungOhneZahlung, type VerknuepfungPlan } from "./lib/bankVerknuepfung";
 
 // ── CSV-Parsing (aus dem bisherigen bankImportRouter, erweitert) ───────────
 export function parseCsv(csvText: string): Record<string, string>[] {
@@ -465,7 +466,7 @@ export async function zuordnungLoesenIntern(transaktionId: number): Promise<{ ok
   if (!t) throw new Error("Transaktion nicht gefunden.");
   if (t.status !== "zugeordnet") throw new Error("Transaktion ist nicht zugeordnet.");
   const gebucht = Number(t.zugeordneterBetrag ?? 0);
-  if (t.invoiceId && gebucht > 0) {
+  if (!t.zahlungsneutral && t.invoiceId && gebucht > 0) {
     const r = await db.query.invoices.findFirst({ where: eq(invoices.id, t.invoiceId) });
     if (r) {
       const neu = Math.max(0, Number(r.bezahltBetrag) - gebucht);
@@ -475,7 +476,7 @@ export async function zuordnungLoesenIntern(transaktionId: number): Promise<{ ok
         .where(eq(invoices.id, r.id));
     }
   }
-  if (t.incomingInvoiceId) {
+  if (!t.zahlungsneutral && t.incomingInvoiceId) {
     // v1.21.4: gebuchten Betrag vom Teilzahlungsstand abziehen (wie bei Ausgangsrechnungen)
     const r = await db.query.incomingInvoices.findFirst({ where: eq(incomingInvoices.id, t.incomingInvoiceId) });
     if (r) {
@@ -488,7 +489,7 @@ export async function zuordnungLoesenIntern(transaktionId: number): Promise<{ ok
   }
   await db
     .update(bankTransaktionen)
-    .set({ status: "offen", invoiceId: null, incomingInvoiceId: null, zugeordneterBetrag: null, zugeordnetAm: null })
+    .set({ status: "offen", invoiceId: null, incomingInvoiceId: null, zugeordneterBetrag: null, zugeordnetAm: null, zahlungsneutral: false })
     .where(eq(bankTransaktionen.id, t.id));
   return { ok: true };
 }
@@ -916,6 +917,78 @@ export async function wendeBankRegelnAn(): Promise<{ geprueft: number; zugeordne
   return { geprueft: offene.length, zugeordnet: treffer.length, treffer };
 }
 
+/** Reine Verknüpfung eines bereits bezahlten Ziels — keine Zahlungsänderung (#266). */
+export async function verknuepfeOhneZahlung(
+  transaktionId: number,
+  typ: "ausgang" | "eingang",
+  zielId: number,
+): Promise<{ bereits: boolean; plan: VerknuepfungPlan | null; linkBetrag: number }> {
+  return getDb().transaction(async (tx) => {
+    // Ziel- und Bankzeile vor dem ersten Snapshot-Read sperren; die Summe der
+    // Links wird anschließend als aktueller Locking-Read gelesen.
+    await tx.execute(sql.raw(
+      `SELECT id FROM ${typ === "ausgang" ? "invoices" : "incoming_invoices"} WHERE id=${zielId} FOR UPDATE`,
+    ));
+    await tx.execute(sql`SELECT id FROM bank_transaktionen WHERE id=${transaktionId} FOR UPDATE`);
+    const t = await tx.query.bankTransaktionen.findFirst({ where: eq(bankTransaktionen.id, transaktionId) });
+    if (!t) throw new Error("Transaktion nicht gefunden.");
+    if (istGleicheBankverknuepfung({
+      status: t.status,
+      betrag: Number(t.betrag),
+      invoiceId: t.invoiceId,
+      incomingInvoiceId: t.incomingInvoiceId,
+      zugeordneterBetrag: t.zugeordneterBetrag == null ? null : Number(t.zugeordneterBetrag),
+      zahlungsneutral: t.zahlungsneutral,
+    }, typ, zielId)) {
+      return { bereits: true, plan: null, linkBetrag: Math.abs(Number(t.betrag)) };
+    }
+
+    const ziel = typ === "ausgang"
+      ? await tx.query.invoices.findFirst({ where: eq(invoices.id, zielId) })
+      : await tx.query.incomingInvoices.findFirst({ where: eq(incomingInvoices.id, zielId) });
+    if (!ziel) throw new Error("Ziel nicht gefunden.");
+
+    const zielFeld = typ === "ausgang" ? bankTransaktionen.invoiceId : bankTransaktionen.incomingInvoiceId;
+    const bestehendeLinks = await tx.select().from(bankTransaktionen).where(
+      and(eq(zielFeld, zielId), eq(bankTransaktionen.status, "zugeordnet")),
+    ).for("update");
+    const plan = planeVerknuepfungOhneZahlung({
+      bankStatus: t.status,
+      betrag: Number(t.betrag),
+      invoiceId: t.invoiceId,
+      incomingInvoiceId: t.incomingInvoiceId,
+      typ,
+      ziel: {
+        brutto: Number(ziel.brutto),
+        bezahltBetrag: Number(ziel.bezahltBetrag ?? 0),
+        status: "status" in ziel ? ziel.status : undefined,
+        bezahltAm: ziel.bezahltAm,
+      },
+      bestehendeLinks,
+    });
+
+    const [res] = await tx.update(bankTransaktionen)
+      .set({
+        status: "zugeordnet",
+        invoiceId: typ === "ausgang" ? zielId : null,
+        incomingInvoiceId: typ === "eingang" ? zielId : null,
+        zugeordneterBetrag: plan.linkBetrag.toFixed(2),
+        zugeordnetAm: new Date(),
+        zahlungsneutral: true,
+      })
+      .where(and(
+        eq(bankTransaktionen.id, transaktionId),
+        eq(bankTransaktionen.status, "offen"),
+        isNull(bankTransaktionen.invoiceId),
+        isNull(bankTransaktionen.incomingInvoiceId),
+      ));
+    if (Number((res as { affectedRows?: number })?.affectedRows ?? 0) === 0) {
+      throw new Error("Konkurrierende Verknüpfung erkannt — bitte aktuellen Stand lesen.");
+    }
+    return { bereits: false, plan, linkBetrag: plan.linkBetrag };
+  });
+}
+
 /** Kern-Zuordnung mit Vorzeichen- und Statuspruefung. */
 export async function zuordneIntern(transaktionId: number, typ: "ausgang" | "eingang", zielId: number): Promise<void> {
   const db = getDb();
@@ -927,14 +1000,14 @@ export async function zuordneIntern(transaktionId: number, typ: "ausgang" | "ein
     const verbucht = await bucheAufRechnung(zielId, Number(t.betrag), t.datum);
     await db
       .update(bankTransaktionen)
-      .set({ status: "zugeordnet", invoiceId: zielId, incomingInvoiceId: null, zugeordneterBetrag: verbucht.toFixed(2), zugeordnetAm: new Date() })
+      .set({ status: "zugeordnet", invoiceId: zielId, incomingInvoiceId: null, zugeordneterBetrag: verbucht.toFixed(2), zugeordnetAm: new Date(), zahlungsneutral: false })
       .where(eq(bankTransaktionen.id, t.id));
   } else {
     if (Number(t.betrag) >= 0) throw new Error("Nur Ausgaenge koennen Eingangsrechnungen zugeordnet werden.");
     await bucheAufEingangsrechnung(zielId, t.datum, Math.abs(Number(t.betrag)));
     await db
       .update(bankTransaktionen)
-      .set({ status: "zugeordnet", invoiceId: null, incomingInvoiceId: zielId, zugeordneterBetrag: Math.abs(Number(t.betrag)).toFixed(2), zugeordnetAm: new Date() })
+      .set({ status: "zugeordnet", invoiceId: null, incomingInvoiceId: zielId, zugeordneterBetrag: Math.abs(Number(t.betrag)).toFixed(2), zugeordnetAm: new Date(), zahlungsneutral: false })
       .where(eq(bankTransaktionen.id, t.id));
   }
 }

@@ -152,6 +152,11 @@ export const NEUE_SPALTEN: { tabelle: string; spalte: string; ddl: string }[] = 
   // ── v1.22.4: Sicherheits-Runde ──
   { tabelle: "mail_mails", spalte: "ablage_fehler", ddl: "ALTER TABLE mail_mails ADD COLUMN ablage_fehler TEXT NULL AFTER uebersetzung_am" },
   { tabelle: "company_settings", spalte: "beleg_blockliste", ddl: "ALTER TABLE company_settings ADD COLUMN beleg_blockliste TEXT NULL AFTER libretranslate_url" },
+  // ── v1.24.0 (#266): zahlungsneutrale Banklinks ──
+  { tabelle: "bank_transaktionen", spalte: "zahlungsneutral", ddl: "ALTER TABLE bank_transaktionen ADD COLUMN zahlungsneutral TINYINT(1) NOT NULL DEFAULT 0 AFTER zugeordnet_am" },
+  // ── v1.24.0 (#268): Token-spezifische Agent-Defaults ──
+  { tabelle: "agent_tokens", spalte: "pseudonymisierung", ddl: "ALTER TABLE agent_tokens ADD COLUMN pseudonymisierung TINYINT(1) NULL AFTER freigabe_empfaenger" },
+  { tabelle: "agent_tokens", spalte: "vollautomatik", ddl: "ALTER TABLE agent_tokens ADD COLUMN vollautomatik TINYINT(1) NOT NULL DEFAULT 0 AFTER pseudonymisierung" },
   // ── v1.23.0: gemeinsamer Kontaktstamm ──
   { tabelle: "kontakte", spalte: "typ", ddl: "ALTER TABLE kontakte ADD COLUMN typ ENUM('kontakt','kunde','lieferant','beides') NOT NULL DEFAULT 'kontakt' AFTER id" },
   { tabelle: "kontakte", spalte: "kunden_id", ddl: "ALTER TABLE kontakte ADD COLUMN kunden_id BIGINT UNSIGNED NULL AFTER typ, ADD UNIQUE INDEX kontakte_kunde_uniq (kunden_id)" },
@@ -199,6 +204,8 @@ const NEUE_TABELLEN: { tabelle: string; ddl: string }[] = [
       name VARCHAR(100) NOT NULL,
       token_hash VARCHAR(64) NOT NULL,
       aktiv TINYINT(1) NOT NULL DEFAULT 1,
+      pseudonymisierung TINYINT(1) NULL,
+      vollautomatik TINYINT(1) NOT NULL DEFAULT 0,
       letzte_nutzung DATETIME NULL,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       INDEX agent_tokens_hash (token_hash)
@@ -618,6 +625,7 @@ const NEUE_TABELLEN: { tabelle: string; ddl: string }[] = [
       incoming_invoice_id BIGINT UNSIGNED NULL,
       zugeordneter_betrag DECIMAL(14,2) NULL,
       zugeordnet_am TIMESTAMP NULL,
+      zahlungsneutral TINYINT(1) NOT NULL DEFAULT 0,
       bemerkung VARCHAR(500) NULL,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       UNIQUE INDEX bank_tx_hash_uniq (bank_account_id, hash),

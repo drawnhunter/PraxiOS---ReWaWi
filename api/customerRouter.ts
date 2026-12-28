@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { authedQuery, createRouter } from "./middleware";
-import { kontaktAktualisieren, kundeFinden, kundeSpeichern, listeKunden } from "./lib/kontaktstamm";
+import { kontaktAktualisieren, kundeFinden, kundeSpeichern, listeKunden, normalisiereEmail, normalisiereName } from "./lib/kontaktstamm";
 
 const customerInput = z.object({
   name: z.string().min(1),
@@ -39,6 +39,30 @@ export const customerRouter = createRouter({
       await kundeSpeichern(input.data, input.id);
       return { ok: true };
     }),
+
+  /** Read-only Dublettenprüfung (#268): keine automatische ID-/Beleg-Migration. */
+  duplikate: authedQuery.query(async () => {
+    const kunden = await listeKunden(undefined, true);
+    const gruppen = new Map<string, { grund: string; kunden: typeof kunden }>();
+    for (const k of kunden) {
+      const kriterien = [
+        ...(normalisiereEmail(k.email) ? [{ grund: "E-Mail", wert: normalisiereEmail(k.email)! }] : []),
+        ...(k.plz ? [{ grund: "Name + PLZ", wert: `${normalisiereName(k.name)}|${k.plz.trim()}` }] : []),
+      ];
+      for (const kriterium of kriterien) {
+        const key = `${kriterium.grund}:${kriterium.wert}`;
+        const gruppe = gruppen.get(key) ?? { grund: kriterium.grund, kunden: [] as typeof kunden };
+        if (!gruppe.kunden.some((x) => x.id === k.id)) gruppe.kunden.push(k);
+        gruppen.set(key, gruppe);
+      }
+    }
+    return [...gruppen.values()]
+      .filter((g) => g.kunden.length > 1)
+      .map((g) => ({
+        grund: g.grund,
+        kunden: g.kunden.map((k) => ({ id: k.id, kontaktId: k.kontaktId, name: k.name, plz: k.plz, ort: k.ort, email: k.email, archiviert: k.archiviert })),
+      }));
+  }),
 
   setArchiviert: authedQuery
     .input(z.object({ id: z.number(), archiviert: z.boolean() }))

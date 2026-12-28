@@ -58,6 +58,7 @@ export default function Invoices() {
   const [modus, setModus] = useState<"bestehend" | "neu">("bestehend");
   const [kundenId, setKundenId] = useState<string>("");
   const [kundenSuche, setKundenSuche] = useState("");
+  const [faelligExakt, setFaelligExakt] = useState("");
   const [neukunde, setNeukunde] = useState<NeukundeForm>({
     name: "",
     strasse: "",
@@ -114,7 +115,7 @@ export default function Invoices() {
   const weiter = async () => {
     if (modus === "bestehend") {
       if (!kundenId) return;
-      erstellen.mutate({ customerId: Number(kundenId) });
+      erstellen.mutate({ customerId: Number(kundenId), faelligkeitsdatum: faelligExakt || undefined });
       return;
     }
     // Neukunde zuerst anlegen, dann Rechnung damit öffnen
@@ -127,7 +128,7 @@ export default function Invoices() {
       email: neukunde.email || null,
     });
     utils.customers.list.invalidate();
-    erstellen.mutate({ customerId: res.id });
+    erstellen.mutate({ customerId: res.id, faelligkeitsdatum: faelligExakt || undefined });
   };
 
   const fehler = erstellen.error ?? kundeErstellen.error;
@@ -170,6 +171,7 @@ export default function Invoices() {
               setNeuDialog(true);
               setModus("bestehend");
               setKundenId("");
+              setFaelligExakt("");
               setNeukunde({
                 name: "",
                 strasse: "",
@@ -408,6 +410,19 @@ export default function Invoices() {
               </div>
             </div>
           )}
+
+          <div>
+            <Label htmlFor="faellig-exakt">Exaktes Fälligkeitsdatum (optional)</Label>
+            <Input
+              id="faellig-exakt"
+              type="date"
+              value={faelligExakt}
+              onChange={(e) => setFaelligExakt(e.target.value)}
+            />
+            <p className="mt-1 text-xs text-neutral-400">
+              Leer = bisherige Zahlungsziel-Regel des Kunden beziehungsweise Standard. Eine Auswahl hat Vorrang.
+            </p>
+          </div>
 
           {fehler && <p className="text-sm text-red-600">{fehler.message}</p>}
           <DialogFooter>

@@ -997,6 +997,9 @@ function AgentApiSection() {
   const pseudoUmschalten = trpc.settings.agentPseudonymSetzen.useMutation({
     onSuccess: () => utils.settings.agentStatus.invalidate(),
   });
+  const tokenEinstellungen = trpc.settings.agentTokenEinstellungen.useMutation({
+    onSuccess: () => utils.settings.agentStatus.invalidate(),
+  });
   const [neuerName, setNeuerName] = useState("");
   const [frisch, setFrisch] = useState<string | null>(null);
   const host = typeof window !== "undefined" ? window.location.origin : "";
@@ -1084,6 +1087,8 @@ function AgentApiSection() {
           <tr className="border-b border-neutral-200 text-left text-xs text-neutral-500">
             <th className="py-2 font-medium">Name</th>
             <th className="py-2 font-medium">Status</th>
+            <th className="py-2 font-medium">Pseudonymisierung</th>
+            <th className="py-2 font-medium">Vollautomatik</th>
             <th className="py-2 font-medium">Letzte Nutzung</th>
             <th className="py-2 font-medium" />
           </tr>
@@ -1093,6 +1098,30 @@ function AgentApiSection() {
             <tr key={t.id} className="border-b border-neutral-100 last:border-0">
               <td className="py-2">{t.name}</td>
               <td className="py-2">{t.aktiv ? "aktiv" : "deaktiviert"}</td>
+              <td className="py-2">
+                <select
+                  aria-label={`Pseudonymisierung ${t.name}`}
+                  className="rounded-md border border-neutral-200 bg-white px-2 py-1 text-xs"
+                  value={t.pseudonymisierung == null ? "instanz" : t.pseudonymisierung ? "pseudonym" : "klartext"}
+                  onChange={(e) => tokenEinstellungen.mutate({
+                    id: t.id,
+                    pseudonymisierung: e.target.value === "instanz" ? null : e.target.value === "pseudonym",
+                  })}
+                >
+                  <option value="instanz">Instanz-Standard</option>
+                  <option value="pseudonym">Pseudonyme</option>
+                  <option value="klartext">Klartext</option>
+                </select>
+              </td>
+              <td className="py-2">
+                <Button
+                  size="sm"
+                  variant={t.vollautomatik ? "default" : "outline"}
+                  onClick={() => tokenEinstellungen.mutate({ id: t.id, vollautomatik: !t.vollautomatik })}
+                >
+                  {t.vollautomatik ? "erlaubt" : "gesperrt"}
+                </Button>
+              </td>
               <td className="py-2 text-neutral-500">
                 {t.letzteNutzung ? new Date(t.letzteNutzung).toLocaleString("de-DE") : "noch nie"}
               </td>
@@ -1104,7 +1133,7 @@ function AgentApiSection() {
             </tr>
           ))}
           {(status.data?.tokens ?? []).length === 0 && (
-            <tr><td colSpan={4} className="py-2 text-neutral-400">Noch keine Tokens.</td></tr>
+            <tr><td colSpan={6} className="py-2 text-neutral-400">Noch keine Tokens.</td></tr>
           )}
         </tbody>
       </table>

@@ -21,6 +21,7 @@ import { APP_VERSION } from "./lib/version";
 import { heuteBerlin, tageAddieren } from "./lib/datum";
 import { computeTotals, centToDecimal } from "./queries/invoicing";
 import { besterTreffer } from "@contracts/fuzzy";
+import { autonomieFuerToken, idempotenzSchluessel, pseudonymisierungFuerToken, type TokenAutonomie } from "./lib/agentEinstellungen";
 
 // Token-Zeile (agent_tokens) steht nach der Auth-Middleware im Kontext
 declare module "hono" {
@@ -62,8 +63,18 @@ app.use("*", async (c, next) => {
   if (c.req.method === "POST" && idemKey) {
     const { agentIdempotenz } = await import("@db/schema");
     const db = getDb();
+    let bodyText = "";
+    try { bodyText = await c.req.raw.clone().text(); } catch { /* leer/optional */ }
+    const { pseudonymAktiv } = await import("./lib/pseudonym");
+    const schluessel = idempotenzSchluessel({
+      tokenId: treffer.id,
+      pfad: c.req.path,
+      body: bodyText,
+      pseudonym: pseudonymisierungFuerToken(treffer, await pseudonymAktiv()),
+      key: idemKey,
+    });
     const bekannt = await db.query.agentIdempotenz.findFirst({
-      where: eq(agentIdempotenz.schluessel, idemKey.slice(0, 128)),
+      where: eq(agentIdempotenz.schluessel, schluessel),
     });
     if (bekannt) {
       return new Response(bekannt.antwortJson ?? "{}", {
@@ -78,7 +89,7 @@ app.use("*", async (c, next) => {
       if (klon.status < 500) {
         await db
           .insert(agentIdempotenz)
-          .values({ schluessel: idemKey.slice(0, 128), endpunkt: c.req.path, status: klon.status, antwortJson: antwort })
+          .values({ schluessel, endpunkt: c.req.path, status: klon.status, antwortJson: antwort })
           .catch(() => undefined);
       }
     } catch { /* Idempotenz darf nie blockieren */ }
@@ -89,9 +100,9 @@ app.use("*", async (c, next) => {
 
 /** Granulare Autonomie: vollautomatik erlaubt alles; sonst Token-Freigabeliste (Adresse oder @domain). */
 async function versandErlaubt(c: { get: (k: string) => unknown }, empfaenger: string[]): Promise<{ ok: boolean; via: string }> {
-  const stufe = await autonomie();
+  const token = c.get("agentToken") as (TokenAutonomie & { freigabeEmpfaenger?: string | null }) | undefined;
+  const stufe = await autonomie(token);
   if (stufe === "vollautomatik") return { ok: true, via: "vollautomatik" };
-  const token = c.get("agentToken") as { freigabeEmpfaenger?: string | null } | undefined;
   let liste: string[] = [];
   try {
     liste = token?.freigabeEmpfaenger ? (JSON.parse(token.freigabeEmpfaenger) as string[]) : [];
@@ -115,12 +126,12 @@ async function audit(aktion: string, details?: unknown) {
   } catch { /* Audit darf nie blockieren */ }
 }
 
-async function autonomie(): Promise<"vorschlag" | "vollautomatik"> {
+async function autonomie(token?: TokenAutonomie): Promise<"vorschlag" | "vollautomatik"> {
   const s = await getDb().query.companySettings.findFirst({
     where: eq(companySettings.id, 1),
     columns: { agentAutonomie: true },
   });
-  return s?.agentAutonomie === "vollautomatik" ? "vollautomatik" : "vorschlag";
+  return autonomieFuerToken(token, s?.agentAutonomie === "vollautomatik" ? "vollautomatik" : "vorschlag");
 }
 
 // #191: fachliches Kalenderdatum in Europe/Berlin, nicht UTC (Vortag-Falle nach Mitternacht)
@@ -134,7 +145,7 @@ app.get("/status", async (c) => {
 app.get("/offene-rechnungen", async (c) => {
   const db = getDb();
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   const rows = await db.select().from(invoices).where(eq(invoices.status, "finalisiert"));
   const h = heute();
   const offene = rows
@@ -156,7 +167,7 @@ app.get("/offene-rechnungen", async (c) => {
 
 app.get("/entwuerfe", async (c) => {
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   const rows = await getDb().query.invoices.findMany({
     where: eq(invoices.status, "entwurf"),
     orderBy: [desc(invoices.createdAt)],
@@ -176,7 +187,7 @@ app.get("/kunden-ohne-rechnung", async (c) => {
   const schwelle = new Date(Date.now() - tage * 86400000).toISOString().slice(0, 10);
   const db = getDb();
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   const [alle, finale] = await Promise.all([
     listeKunden(undefined, true),
     db.select().from(invoices).where(eq(invoices.status, "finalisiert")),
@@ -201,7 +212,7 @@ app.get("/kunden-ohne-rechnung", async (c) => {
 app.get("/mahnungen", async (c) => {
   const db = getDb();
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   const h = heute();
   const alle = await db.select().from(invoices).where(eq(invoices.status, "finalisiert"));
   const alleMahnungen = await db.select().from(reminders);
@@ -229,7 +240,7 @@ app.get("/bankbuchungen", async (c) => {
   const { and, asc, gte, lte, like, or, eq: eqD } = await import("drizzle-orm");
   const { kategorien } = await import("@db/schema");
   const { ladeSynonymKarte, maskiereGegenstelle } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   // Filter: q (Name/Zweck), von/bis (überschreibt tage), betragMin/Max, kontoId
   const q = c.req.query("q")?.trim();
   const von = c.req.query("von");
@@ -284,7 +295,7 @@ app.get("/bankbuchung/:id", async (c) => {
   });
   if (!t) return c.json({ fehler: "Buchung nicht gefunden." }, 404);
   const { ladeSynonymKarte, maskiereGegenstelle } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   return c.json({ ...t, name: maskiereGegenstelle(karte, t.name) });
 });
 
@@ -327,7 +338,7 @@ app.get("/zahlungsabgleich", async (c) => {
   const { bankTransaktionen, bankAccounts } = await import("@db/schema");
   const { asc } = await import("drizzle-orm");
   const { ladeSynonymKarte, maskiereGegenstelle } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   const db = getDb();
   const offene = await db
     .select({ t: bankTransaktionen, konto: bankAccounts.bezeichnung })
@@ -374,7 +385,7 @@ app.get("/zahlungsabgleich", async (c) => {
 app.get("/kunden", async (c) => {
   const rows = await listeKunden(undefined, true);
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   return c.json({
     anzahl: rows.length,
     kunden: rows.map((k) => ({
@@ -395,7 +406,7 @@ app.get("/kunde/nach-email/:email", async (c) => {
   const rows = await listeKunden(undefined, true);
   const treffer = rows.find((k) => k.email?.toLowerCase() === email) ?? null;
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   if (!treffer) return c.json({ ok: false, fehler: "Kein Kunde mit dieser E-Mail." }, 404);
   return c.json({ ok: true, kundenId: treffer.id, pseudonym: agentName(karte, treffer.id, treffer.name), ort: treffer.ort });
 });
@@ -407,7 +418,7 @@ app.get("/kunde/nach-name/:name", async (c) => {
   const rows = await listeKunden(undefined, true);
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
   const { fuzzyScore } = await import("@contracts/fuzzy");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   const kandidaten = rows
     .map((k) => ({ k, score: fuzzyScore(k.name, name) }))
     .filter((x): x is { k: (typeof rows)[number]; score: number } => x.score !== null && x.score >= 55)
@@ -465,7 +476,7 @@ app.get("/rechnungen", async (c) => {
     .orderBy(desc(invoices.rechnungsdatum))
     .limit(100);
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   return c.json({
     anzahl: rows.length,
     rechnungen: rows.map((r) => ({
@@ -497,7 +508,7 @@ app.get("/rechnung/:id", async (c) => {
   if (!r) return c.json({ fehler: "Rechnung nicht gefunden." }, 404);
   r.items.sort((a, b) => a.position - b.position);
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   return c.json({
     id: r.id, nummer: r.nummer, status: r.status,
     kunde: agentName(karte, r.customerId, r.kundeName), kundenId: r.customerId,
@@ -587,6 +598,52 @@ app.post("/bankbuchung/:id/zuordnen", async (c) => {
   }
 });
 
+/** #266: Bankbuchung mit bereits vollständig bezahltem Ziel verknüpfen — ohne Zahlung. */
+app.post("/bankbuchung/:id/verknuepfen", async (c) => {
+  const id = Number(c.req.param("id"));
+  const body = await bodyLesen(c);
+  const rechnungKey = body.rechnungId ?? body.nummer ?? null;
+  const eingangsrechnungKey = body.eingangsrechnungId ?? null;
+  if (Boolean(rechnungKey) === Boolean(eingangsrechnungKey)) {
+    return c.json({ ok: false, fehler: "Genau ein Ziel angeben: rechnungId/nummer ODER eingangsrechnungId." }, 400);
+  }
+  try {
+    let typ: "ausgang" | "eingang";
+    let zielId: number;
+    if (rechnungKey) {
+      const r = await rechnungFinden(rechnungKey as number | string);
+      if (!r) return c.json({ ok: false, fehler: "Ausgangsrechnung nicht gefunden." }, 404);
+      typ = "ausgang";
+      zielId = r.id;
+    } else {
+      typ = "eingang";
+      zielId = Number(eingangsrechnungKey);
+    }
+    if (!Number.isSafeInteger(zielId) || zielId <= 0) return c.json({ ok: false, fehler: "Ungültige Ziel-ID." }, 400);
+    const { verknuepfeOhneZahlung } = await import("./bankTransaktionenRouter");
+    const r = await verknuepfeOhneZahlung(id, typ, zielId);
+    if (!r.bereits) {
+      await audit("buchung_verknuepft_ohne_zahlungsaenderung", {
+        transaktionId: id, typ, zielId, linkBetrag: r.plan?.linkBetrag,
+        bankAlt: r.plan?.bankAlt, bankNeu: r.plan?.bankNeu,
+        manuellAlt: r.plan?.manuellAlt, manuellNeu: r.plan?.manuellNeu,
+      });
+    }
+    return c.json({
+      ok: true,
+      modus: "nur_verknuepfen",
+      transaktionId: id,
+      typ,
+      ...(typ === "ausgang" ? { rechnungId: zielId } : { eingangsrechnungId: zielId }),
+      zugeordneterBetrag: r.linkBetrag,
+      bezahltBetragUnveraendert: true,
+      bereitsVerknuepft: r.bereits,
+    });
+  } catch (e) {
+    return c.json({ ok: false, fehler: e instanceof Error ? e.message : String(e) }, 409);
+  }
+});
+
 app.post("/bankbuchung/:id/loesen", async (c) => {
   const id = Number(c.req.param("id"));
   const { zuordnungLoesenIntern } = await import("./bankTransaktionenRouter");
@@ -642,8 +699,11 @@ app.delete("/entwurf/:id", async (c) => {
     await tx.delete(invoiceItems).where(eq(invoiceItems.invoiceId, id));
     await tx.delete(invoices).where(eq(invoices.id, id));
   });
-  await audit("entwurf_geloescht", { id, kunde: r.kundeName });
-  return c.json({ ok: true, geloescht: id, kunde: r.kundeName });
+  const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
+  const kunde = agentName(karte, r.customerId, r.kundeName);
+  await audit("entwurf_geloescht", { id, kunde });
+  return c.json({ ok: true, geloescht: id, kunde });
 });
 
 app.get("/import-status", async (c) => {
@@ -819,7 +879,7 @@ app.post("/rechnung-entwurf", async (c) => {
     })),
   );
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   const kundeAnzeige = agentName(karte, kunde.id, kunde.name);
   await audit("rechnung_entwurf", { id, kunde: kundeAnzeige, positionen: positionen.length, brutto: centToDecimal(totals.bruttoCent) });
   return c.json({ ok: true, id, kunde: kundeAnzeige, kundenId: kunde.id, brutto: centToDecimal(totals.bruttoCent), hinweis: "Entwurf angelegt — Freigabe erfolgt durch einen Menschen (oder Vollautomatik in Einstellungen)." });
@@ -1063,7 +1123,7 @@ app.get("/belege", async (c) => {
   const { incomingInvoices, kategorien } = await import("@db/schema");
   const { and, desc, isNull, like, or, sql } = await import("drizzle-orm");
   const { ladeSynonymKarte, agentLieferant } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   // q durchsucht Lieferant, Nummer UND den persistenten OCR-Text (v1.20.2)
   const q = c.req.query("q")?.trim();
   // v1.21.13 (#95): Restlisten-Filter — ohneBetrag (brutto 0/leer) und unkontiert
@@ -1687,7 +1747,7 @@ app.get("/gutschriften", async (c) => {
   const { creditNotes, invoices } = await import("@db/schema");
   const { desc } = await import("drizzle-orm");
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   const rows = await getDb()
     .select({ g: creditNotes, rechnungNummer: invoices.nummer })
     .from(creditNotes)
@@ -1778,7 +1838,7 @@ app.get("/kunde/:id", async (c) => {
   const k = await kundeFinden(id);
   if (!k) return c.json({ ok: false, fehler: "Kunde nicht gefunden." }, 404);
   const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   return c.json({
     id: k.id,
     name: agentName(karte, k.id, k.name),
@@ -2043,7 +2103,7 @@ app.get("/rechnung/:id/zahlungen", async (c) => {
   const { bankTransaktionen, bankAccounts } = await import("@db/schema");
   const { asc } = await import("drizzle-orm");
   const { ladeSynonymKarte, maskiereGegenstelle } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   const db = getDb();
   const r = await db.query.invoices.findFirst({ where: eq(invoices.id, id) });
   if (!r) return c.json({ ok: false, fehler: "Rechnung nicht gefunden." }, 404);
@@ -2080,7 +2140,7 @@ app.get("/mails", async (c) => {
   const { mailMails } = await import("@db/schema");
   const { and, desc, eq, gte, lte, like: driLike, or, sql } = await import("drizzle-orm");
   const { ladeSynonymKarte, maskiereGegenstelle } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   const q = c.req.query("q")?.trim();
   const ordner = c.req.query("ordner");
   const limit = Math.min(100, Number(c.req.query("limit") ?? 40));
@@ -2213,7 +2273,7 @@ app.get("/mail/:id", async (c) => {
   const id = Number(c.req.param("id"));
   const { mailMails } = await import("@db/schema");
   const { ladeSynonymKarte, maskiereGegenstelle } = await import("./lib/pseudonym");
-  const karte = await ladeSynonymKarte();
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   const m = await getDb().query.mailMails.findFirst({ where: eq(mailMails.id, id) });
   if (!m) return c.json({ ok: false, fehler: "Mail nicht gefunden." }, 404);
   let anhaenge: unknown[] = [];
@@ -2508,13 +2568,22 @@ app.get("/kontakte", async (c) => {
         : undefined,
     )
     .orderBy(asc(kontakte.name));
+  const { ladeSynonymKarte, maskiereGegenstelle } = await import("./lib/pseudonym");
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   return c.json({
     anzahl: rows.length,
     kontakte: rows.map((k) => ({
       id: k.id, typ: k.typ, kundenId: k.kundenId, lieferantId: k.lieferantId,
-      name: k.name, vorname: k.vorname, email: k.email, telefon: k.telefon,
-      firma: k.firma, strasse: k.strasse, hausnummer: k.hausnummer, plz: k.plz,
-      ort: k.ort, land: k.land, notiz: k.bemerkung ?? k.notiz, archiviert: k.archiviert,
+      name: karte.aktiv ? (k.synonym ?? maskiereGegenstelle(karte, k.name)) : k.name,
+      vorname: karte.aktiv ? null : k.vorname,
+      email: karte.aktiv ? null : k.email,
+      telefon: karte.aktiv ? null : k.telefon,
+      firma: karte.aktiv ? null : k.firma,
+      strasse: karte.aktiv ? null : k.strasse,
+      hausnummer: karte.aktiv ? null : k.hausnummer,
+      plz: karte.aktiv ? null : k.plz,
+      ort: k.ort, land: k.land,
+      notiz: karte.aktiv ? null : (k.bemerkung ?? k.notiz), archiviert: k.archiviert,
       quelle: k.quelle, erstelltVon: k.erstelltVon,
     })),
   });
@@ -2583,10 +2652,18 @@ app.get("/kontakte-extraktion", async (c) => {
   const kontoId = c.req.query("kontoId") ? Number(c.req.query("kontoId")) : undefined;
   const { extrahiereKandidaten } = await import("./lib/kontaktExtraktion");
   const kandidaten = await extrahiereKandidaten(kontoId);
+  const { ladeSynonymKarte, maskiereGegenstelle } = await import("./lib/pseudonym");
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   return c.json({
     anzahl: kandidaten.length,
     neu: kandidaten.filter((k) => !k.bereitsVorhanden).length,
-    kandidaten,
+    kandidaten: karte.aktiv
+      ? kandidaten.map((k) => ({
+          ...k,
+          name: maskiereGegenstelle(karte, k.name),
+          email: k.email.includes("@") ? `…@${k.email.split("@")[1]}` : "maskiert",
+        }))
+      : kandidaten,
   });
 });
 
@@ -2940,6 +3017,10 @@ app.post("/posteingang/:id/status", async (c) => {
 app.post("/rechnung/:id/finalisieren", async (c) => {
   const id = Number(c.req.param("id"));
   const body = await bodyLesen(c).catch(() => ({} as Record<string, unknown>));
+  const token = c.get("agentToken") as TokenAutonomie | undefined;
+  if (await autonomie(token) !== "vollautomatik") {
+    return c.json({ ok: false, fehler: "Finalisierung erfordert Vollautomatik für dieses Token oder die Instanz (Einstellungen → Agent-API)." }, 403);
+  }
   try {
     if (body.typ === "proforma") {
       const { proformaSetzenIntern } = await import("./lib/proforma");
@@ -2972,6 +3053,10 @@ app.post("/rechnung/:id/vorkasse-setzen", async (c) => {
 /** Proforma → echte Rechnung (Nummernkreis + Snapshots). */
 app.post("/rechnung/:id/in-rechnung-umwandeln", async (c) => {
   const id = Number(c.req.param("id"));
+  const token = c.get("agentToken") as TokenAutonomie | undefined;
+  if (await autonomie(token) !== "vollautomatik") {
+    return c.json({ ok: false, fehler: "Umwandlung in eine Rechnung erfordert Vollautomatik für dieses Token oder die Instanz." }, 403);
+  }
   try {
     const { umwandelnIntern } = await import("./lib/proforma");
     const r = await umwandelnIntern(id);
@@ -3211,7 +3296,7 @@ app.get("/berichte/:id", async (c) => {
     const bericht = await baueBericht(id, { von, bis, kontoId, satz });
     // DSGVO: Kundennamen in Berichten pseudonymisieren (gilt für alle Ausgabeformate)
     const { ladeSynonymKarte, agentName } = await import("./lib/pseudonym");
-    const karte = await ladeSynonymKarte();
+    const karte = await ladeSynonymKarte(c.get("agentToken"));
     if (karte.aktiv && ["debitoren", "zahlungsverhalten", "umsatz-kunden", "zm"].includes(id)) {
       const kunden = await listeKunden(undefined, true);
       bericht.zeilen = bericht.zeilen.map((z) => ({
@@ -3368,11 +3453,15 @@ app.post("/mail/:id/verschieben", async (c) => {
 app.get("/versand-log", async (c) => {
   const { mailLog } = await import("@db/schema");
   const rows = await getDb().select().from(mailLog).orderBy(desc(mailLog.gesendetAm)).limit(200);
+  const { ladeSynonymKarte, maskiereLogText } = await import("./lib/pseudonym");
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   return c.json({
     anzahl: rows.length,
     sendungen: rows.map((r) => ({
-      id: r.id, belegArt: r.belegArt, belegId: r.belegId, empfaenger: r.empfaenger,
-      betreff: r.betreff, erfolg: r.erfolg, fehler: r.fehler, gesendetAm: r.gesendetAm,
+      id: r.id, belegArt: r.belegArt, belegId: r.belegId,
+      empfaenger: maskiereLogText(karte, r.empfaenger ?? ""),
+      betreff: maskiereLogText(karte, r.betreff ?? ""),
+      erfolg: r.erfolg, fehler: maskiereLogText(karte, r.fehler ?? ""), gesendetAm: r.gesendetAm,
     })),
   });
 });
@@ -3393,9 +3482,11 @@ app.get("/audit-log", async (c) => {
     .where(bedingungen.length ? and(...bedingungen) : undefined)
     .orderBy(desc(agentLog.id))
     .limit(Math.min(500, Number(c.req.query("limit") ?? 200)));
+  const { ladeSynonymKarte, maskiereLogText } = await import("./lib/pseudonym");
+  const karte = await ladeSynonymKarte(c.get("agentToken"));
   return c.json({
     anzahl: rows.length,
-    eintraege: rows.map((r) => ({ id: r.id, aktion: r.aktion, details: r.details, zeit: r.createdAt })),
+    eintraege: rows.map((r) => ({ id: r.id, aktion: r.aktion, details: maskiereLogText(karte, r.details ?? ""), zeit: r.createdAt })),
   });
 });
 

@@ -18,8 +18,10 @@ import {
   nextNumber,
   formatInvoiceNumber,
 } from "./queries/invoicing";
-import { heuteBerlin, tageAddieren } from "./lib/datum";
+import { heuteBerlin } from "./lib/datum";
 import { kundeFinden } from "./lib/kontaktstamm";
+import { faelligkeitFuerEntwurf } from "./lib/faelligkeit";
+import { pruefeEmpfaengerwechsel } from "./lib/empfaenger";
 
 const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Format: JJJJ-MM-TT");
 
@@ -102,7 +104,7 @@ export const invoiceRouter = createRouter({
 
   /** Neuen Entwurf anlegen — Kundenadresse wird als Snapshot kopiert. */
   createDraft: authedQuery
-    .input(z.object({ customerId: z.number() }))
+    .input(z.object({ customerId: z.number(), faelligkeitsdatum: dateString.optional() }))
     .mutation(async ({ input }) => {
       const db = getDb();
       const kunde = await kundeFinden(input.customerId);
@@ -117,7 +119,7 @@ export const invoiceRouter = createRouter({
 
       // #191: Kalenderdatum Europe/Berlin + reine Kalender-Arithmetik (kein UTC-Vortag)
       const heute = heuteBerlin();
-      const faellig = tageAddieren(heute, zielTage);
+      const faellig = faelligkeitFuerEntwurf(heute, zielTage, input.faelligkeitsdatum);
 
       const standardBank = await db.query.bankAccounts.findFirst({
         where: eq(bankAccounts.istStandard, true),
@@ -156,6 +158,10 @@ export const invoiceRouter = createRouter({
       if (!rechnung) throw new Error("Rechnung nicht gefunden.");
       if (rechnung.status !== "entwurf") {
         throw new Error("Nur Entwürfe können bearbeitet werden (GoBD).");
+      }
+      if (input.kopf.customerId !== rechnung.customerId) {
+        const neuerKunde = await kundeFinden(input.kopf.customerId);
+        pruefeEmpfaengerwechsel(rechnung.customerId, input.kopf.customerId, input.kopf.kundeName, neuerKunde);
       }
       const { pruefeVersion } = await import("./lib/konflikt");
       pruefeVersion(rechnung, input.version, input.erzwingen);

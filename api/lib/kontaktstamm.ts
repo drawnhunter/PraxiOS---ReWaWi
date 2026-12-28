@@ -7,6 +7,11 @@ import { sql } from "drizzle-orm";
 import { kontakte } from "@db/schema";
 import { getDb } from "../queries/connection";
 
+async function invalidierePseudonymCache(): Promise<void> {
+  const { pseudonymCacheLeeren } = await import("./pseudonym");
+  pseudonymCacheLeeren();
+}
+
 export type KontaktTyp = "kontakt" | "kunde" | "lieferant" | "beides";
 export type KontaktStamm = typeof kontakte.$inferSelect;
 export type PartnerArt = "kunde" | "lieferant";
@@ -285,6 +290,7 @@ async function partnerSpeichern(art: PartnerArt, input: KontaktEingabe, id?: num
   }
   const gespeichert = await db.query.kontakte.findFirst({ where: eq(kontakte.id, kontaktId) });
   if (!gespeichert) throw new Error("Kontakt konnte nach dem Speichern nicht gelesen werden.");
+  await invalidierePseudonymCache();
   return alsPartner(gespeichert, art);
 }
 
@@ -335,6 +341,7 @@ export async function kontaktAnlegen(input: KontaktEingabe): Promise<KontaktStam
   } as typeof kontakte.$inferInsert).$returningId();
   const angelegt = await db.query.kontakte.findFirst({ where: eq(kontakte.id, neu.id) });
   if (!angelegt) throw new Error("Kontakt konnte nach dem Anlegen nicht gelesen werden.");
+  await invalidierePseudonymCache();
   return angelegt;
 }
 
@@ -366,5 +373,6 @@ export async function kontaktAktualisieren(id: number, input: KontaktEingabe): P
   await db.update(kontakte).set(patch).where(eq(kontakte.id, id));
   const aktualisiert = await db.query.kontakte.findFirst({ where: eq(kontakte.id, id) });
   if (!aktualisiert) throw new Error("Kontakt konnte nach dem Speichern nicht gelesen werden.");
+  await invalidierePseudonymCache();
   return aktualisiert;
 }

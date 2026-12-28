@@ -714,6 +714,10 @@ export const agentTokens = mysqlTable("agent_tokens", {
   // Granulare Autonomie (v1.17.0): JSON-Array erlaubter Empfaenger (Adressen oder @domains)
   // fuer Direktversand auch in Stufe "vorschlag". null = keine Freigaben.
   freigabeEmpfaenger: text("freigabe_empfaenger"),
+  // v1.24.0 (#268): null = Instanz-Standard; true/false = Token-spezifisch
+  pseudonymisierung: boolean("pseudonymisierung"),
+  // Zusätzliche Vollautomatik pro Token; globale Vollautomatik bleibt Fallback
+  vollautomatik: boolean("vollautomatik").notNull().default(false),
   letzteNutzung: timestamp("letzte_nutzung"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
@@ -1096,6 +1100,8 @@ export const bankTransaktionen = mysqlTable(
     ),
     zugeordneterBetrag: decimal("zugeordneter_betrag", { precision: 14, scale: 2 }),
     zugeordnetAm: timestamp("zugeordnet_am"),
+    // v1.24.0 (#266): Link zu bereits bezahltem Ziel; Reversal ändert keinen Zahlungsstand
+    zahlungsneutral: boolean("zahlungsneutral").notNull().default(false),
     bemerkung: varchar("bemerkung", { length: 500 }),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
